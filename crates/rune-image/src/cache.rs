@@ -65,6 +65,39 @@ impl ImageCache {
         self.request(id, Input::Encoded(bytes))
     }
 
+    /// Like [`ImageCache::load`], deduplicating by a caller-supplied [`ImageId`] instead of
+    /// hashing `bytes` on the calling thread. Cache hits return in O(1) without converting or
+    /// copying `bytes`; on a miss, pass an `Arc<[u8]>` to avoid copying into the worker queue.
+    /// Entries are domain-separated from [`ImageCache::load`]; distinct payloads must not reuse
+    /// the same `key`.
+    pub fn load_keyed(&self, key: ImageId, bytes: impl Into<Arc<[u8]>>) -> Image {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"rune-keyed\0");
+        hash.update(&key);
+        let id = *hash.finalize().as_bytes();
+        if let Some(hit) = self.lookup(id) {
+            return hit;
+        }
+        self.request(id, Input::Encoded(bytes.into()))
+    }
+
+    /// Like [`ImageCache::load_keyed`], enforcing per-load [`ImageLimits`]. Default limits share
+    /// cache entries with [`ImageCache::load_keyed`]; tighter limits use a distinct key.
+    pub fn load_keyed_with_limits(&self, key: ImageId, bytes: impl Into<Arc<[u8]>>, limits: ImageLimits) -> Image {
+        if limits.is_default() {
+            return self.load_keyed(key, bytes);
+        }
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"rune-keyed-limited\0");
+        hash_limits(&mut hash, limits);
+        hash.update(&key);
+        let id = *hash.finalize().as_bytes();
+        if let Some(hit) = self.lookup(id) {
+            return hit;
+        }
+        self.request(id, Input::EncodedLimited(bytes.into(), limits))
+    }
+
     /// Like [`ImageCache::load`], but enforces caller-supplied per-load [`ImageLimits`] (clamped
     /// to Rune's global ceiling) during preflight, inside the native AVIF `rav1d` decoder
     /// (`frame_size_limit`), and before raster buffer allocation.
@@ -289,6 +322,11 @@ impl ImageCache {
         ticket
     }
 
+    fn lookup(&self, id: ImageId) -> Option<Image> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.get(&id).and_then(Weak::upgrade).map(Image::new)
+    }
+
     pub(crate) fn request(&self, id: ImageId, input: Input) -> Image {
         self.request_set(id, input, None)
     }
@@ -436,5 +474,40 @@ mod tests {
 
         let srcset = cache.url_set(&[("https://example.com/pic-320.avif", 320)], 100.0, 1.0);
         assert_eq!(srcset.pixels().source_set(), Some("https://example.com/pic-320.avif 320w"));
+    }
+
+    #[test]
+    fn load_keyed_deduplicates_by_caller_key_and_separates_domains() {
+        let cache = ImageCache::new(Arc::new(|| {}));
+        let mut png = Vec::new();
+        {
+            let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([220, 40, 20, 255]));
+            img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        }
+        let key: ImageId = [0x42; 32];
+        let a = cache.load_keyed(key, png.clone());
+
+        struct UnreadBytes;
+        impl From<UnreadBytes> for Arc<[u8]> {
+            fn from(_: UnreadBytes) -> Self {
+                panic!("load_keyed must not convert bytes on cache hit");
+            }
+        }
+        let b = cache.load_keyed(key, UnreadBytes);
+        assert!(Arc::ptr_eq(a.state(), b.state()), "identical caller key must deduplicate without converting bytes");
+        assert_eq!(a.wait(), Ok([2, 2]));
+
+        let default_lim = cache.load_keyed_with_limits(key, UnreadBytes, ImageLimits::default());
+        assert!(Arc::ptr_eq(a.state(), default_lim.state()), "default limits must share with load_keyed");
+
+        let tight = ImageLimits::new().with_max_side(1);
+        let rejected = cache.load_keyed_with_limits(key, png.clone(), tight);
+        let rejected_hit = cache.load_keyed_with_limits(key, UnreadBytes, tight);
+        assert!(Arc::ptr_eq(rejected.state(), rejected_hit.state()), "limited hit must not convert bytes");
+        assert!(!Arc::ptr_eq(a.state(), rejected.state()), "tight limits must not collide with load_keyed");
+        assert!(rejected.wait().is_err());
+
+        let unkeyed = cache.load(png);
+        assert!(!Arc::ptr_eq(a.state(), unkeyed.state()), "load_keyed must be domain-separated from load");
     }
 }

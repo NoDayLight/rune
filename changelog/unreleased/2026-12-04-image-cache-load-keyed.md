@@ -1,0 +1,1 @@
+- **`ImageCache::load_keyed` and `ImageCache::load_keyed_with_limits` admit encoded images by a caller-supplied `ImageId`.** Callers that already hold a content digest or slab key skip re-hashing the encoded bytes on the calling thread while keeping decoding off-thread; keys are domain-separated from `ImageCache::load`.
