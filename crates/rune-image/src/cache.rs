@@ -41,11 +41,14 @@ impl ImageCache {
 
     /// PNG (APNG animates), JPEG, GIF and WebP (both animate), BMP, ICO, AVIF (with the `avif`
     /// feature; its first frame), modern ICNS containing a PNG representation, or SVG (plain or
-    /// gzipped SVGZ, recognised by its content). Embedded RGB ICC colour profiles (PNG/APNG
-    /// `iCCP`, JPEG `APP2`, WebP `ICCP`, GIF `ICCRGBG1`, and AVIF `colr` `prof`/`rICC`) are
-    /// converted to sRGB with relative colorimetric intent (preserving alpha and clipping
-    /// out-of-gamut colours) before mip generation; untagged, sRGB-equivalent, non-RGB, oversized,
-    /// or unreadable profiles leave pixels unchanged. An SVG rasterizes at twice its own size; use
+    /// gzipped SVGZ, recognised by its content). Embedded RGB ICC colour profiles on native
+    /// decoders (PNG/APNG `iCCP`, JPEG `APP2`, WebP `ICCP`, GIF `ICCRGBG1`, and ICNS-wrapped PNG)
+    /// preserve Display P3 profiles natively as [`crate::ColorGamut::DisplayP3`] without clipping
+    /// to sRGB, and convert other RGB profiles to sRGB with relative colorimetric intent
+    /// (preserving alpha and clipping out-of-gamut colours) before mip generation; AVIF `colr`
+    /// `prof`/`rICC` profiles convert to sRGB on the CPU, browser-decoded web images stay
+    /// [`crate::ColorGamut::Srgb`], and untagged, sRGB-equivalent, non-RGB, oversized, or
+    /// unreadable profiles leave pixels unchanged. An SVG rasterizes at twice its own size; use
     /// [`ImageCache::svg`] to rasterize it at the size it draws at. Legacy ICNS codecs return an
     /// explicit error; callers can provide platform-decoded RGBA instead. An animation decodes
     /// every frame on the worker, and plays only while an element draws it in a shown window.

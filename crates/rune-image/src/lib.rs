@@ -103,6 +103,16 @@ pub(crate) struct Mip {
     pub height: u32,
     pub pixels: Vec<u8>,
 }
+/// Colour gamut of an image's RGB channels (both sRGB and Display P3 share the sRGB transfer
+/// function, so `Rgba8UnormSrgb` GPU atlas pages and linear-premultiplied mips work without extra
+/// VRAM and wide-gamut images convert in the shader).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ColorGamut {
+    #[default]
+    Srgb,
+    DisplayP3,
+}
+
 pub(crate) struct Decoded {
     /// The image, or an animation's first frame.
     pub mips: Vec<Mip>,
@@ -110,6 +120,8 @@ pub(crate) struct Decoded {
     pub motion: Option<Box<animated::Motion>>,
     /// Intrinsic logical dimensions in CSS pixels when distinct from mip 0 (SVG documents).
     pub intrinsic: Option<[f32; 2]>,
+    /// Colour gamut of the RGB channels in `mips` and `motion`.
+    pub gamut: ColorGamut,
 }
 impl Decoded {
     pub(crate) fn decoded_bytes(&self) -> usize {

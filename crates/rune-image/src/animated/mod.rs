@@ -380,7 +380,7 @@ pub(super) fn decode_with_limits(
     if !limits.fits(w, h, 4) {
         return AnimatedDecode::Done(Err(ImageError("animation is too large".into())));
     }
-    let transform = icc_profile.as_deref().and_then(icc::Transform::to_srgb);
+    let (gamut, transform) = icc::resolve_transform(icc_profile.as_deref());
     let (out_w, out_h) = match max_px {
         Some(m) => scaled_dimensions(w, h, m),
         None => (w, h),
@@ -420,6 +420,7 @@ pub(super) fn decode_with_limits(
                 mips: first,
                 motion: Some(Box::new(Motion::Stream(stream))),
                 intrinsic: None,
+                gamut,
             }));
         }
     }
@@ -459,9 +460,10 @@ pub(super) fn decode_with_limits(
                     mips: first,
                     motion: Some(Box::new(Motion::Stream(stream))),
                     intrinsic: None,
+                    gamut,
                 }));
             }
-            return AnimatedDecode::Done(still(chains));
+            return AnimatedDecode::Done(still(chains, gamut));
         }
         let (numer, denom) = frame.delay().numer_denom_ms();
         let ms = f64::from(numer) / f64::from(denom.max(1));
@@ -476,7 +478,7 @@ pub(super) fn decode_with_limits(
         return if chains.is_empty() {
             AnimatedDecode::NotAnimated
         } else {
-            AnimatedDecode::Done(still(chains))
+            AnimatedDecode::Done(still(chains, gamut))
         };
     }
     let mut chains = chains.into_iter();
@@ -485,14 +487,15 @@ pub(super) fn decode_with_limits(
         mips: first,
         motion: Some(Box::new(Motion::eager(chains.collect(), ends, plays))),
         intrinsic: None,
+        gamut,
     }))
 }
 
 /// The first frame alone, for an animation too large to hold.
 #[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
-fn still(chains: Vec<Vec<Mip>>) -> Result<Decoded, ImageError> {
+fn still(chains: Vec<Vec<Mip>>, gamut: crate::ColorGamut) -> Result<Decoded, ImageError> {
     let first = chains.into_iter().next().ok_or_else(|| ImageError("animation has no frames".into()))?;
-    Ok(Decoded { mips: first, motion: None, intrinsic: None })
+    Ok(Decoded { mips: first, motion: None, intrinsic: None, gamut })
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
