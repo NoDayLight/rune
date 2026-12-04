@@ -13,7 +13,7 @@ use crate::icc;
 use crate::image::{Image, Input};
 #[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
 use crate::mips;
-use crate::mips::{maybe_downsample_rgba, mip_chain, mip_chain_with_intrinsic};
+use crate::mips::{maybe_downsample_rgba, mip_chain, mip_chain_with_gamut, mip_chain_with_intrinsic};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::pixels;
 use crate::svg::svg_rgba_with_size_and_limits;
@@ -282,7 +282,7 @@ fn decode_alive(
         if !alive() { return None; }
         return Some(mip_chain_with_intrinsic(w, h, &rgba, Some(intrinsic)));
     }
-    let (w, h, rgba) = if avif::is_avif(&bytes) {
+    let (w, h, rgba, gamut) = if avif::is_avif(&bytes) {
         let (w, h, rgba) = match avif::rgba_with_limits(&bytes, limits) {
             Ok(v) => v,
             Err(e) => return Some(Err(e)),
@@ -290,7 +290,7 @@ fn decode_alive(
         if !alive() { return None; }
         if max_px.is_some() {
             match maybe_downsample_rgba(w, h, rgba, max_px) {
-                Ok(v) => v,
+                Ok((w, h, rgba)) => (w, h, rgba, crate::ColorGamut::Srgb),
                 Err(e) => return Some(Err(e)),
             }
         } else {
@@ -319,7 +319,7 @@ fn decode_alive(
         }
     };
     if !alive() { return None; }
-    Some(mip_chain(w, h, &rgba))
+    Some(mip_chain_with_gamut(w, h, &rgba, gamut))
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
@@ -327,7 +327,7 @@ fn decode_still_raster_with_limits(
     bytes: &[u8],
     budget: ImageLimits,
     max_px: Option<u32>,
-) -> Result<(u32, u32, Vec<u8>), ImageError> {
+) -> Result<(u32, u32, Vec<u8>, crate::ColorGamut), ImageError> {
     use image::ImageDecoder;
     let error = |e: image::ImageError| ImageError(e.to_string());
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -357,16 +357,18 @@ fn decode_still_raster_with_limits(
     let (nw, nh) = max_px.map_or((w, h), |max_px| mips::scaled_dimensions(w, h, max_px));
     match (image, (nw, nh) != (w, h)) {
         // Skip the full-size RGBA8 intermediate for opaque RGB8 images that are downscaling:
-        // convert ICC in place on the 3-byte RGB8 buffer and resample directly to RGBA8.
+        // preserve Display P3 natively or convert non-P3 ICC profiles in place, then resample.
         (image::DynamicImage::ImageRgb8(rgb), true) => {
             let mut raw = rgb.into_raw();
-            icc::convert_rgb_to_srgb(icc.as_deref(), &mut raw);
-            mips::downsample_rgb_to_rgba(w, h, &raw, nw, nh)
+            let gamut = icc::resolve_rgb(icc.as_deref(), &mut raw);
+            let (dw, dh, out) = mips::downsample_rgb_to_rgba(w, h, &raw, nw, nh)?;
+            Ok((dw, dh, out, gamut))
         }
         (other, _) => {
             let mut raw = other.into_rgba8().into_raw();
-            icc::convert_rgba_to_srgb(icc.as_deref(), &mut raw);
-            mips::downsample_rgba_to(w, h, raw, nw, nh)
+            let gamut = icc::resolve_rgba(icc.as_deref(), &mut raw);
+            let (dw, dh, out) = mips::downsample_rgba_to(w, h, raw, nw, nh)?;
+            Ok((dw, dh, out, gamut))
         }
     }
 }
@@ -376,7 +378,7 @@ fn decode_still_raster_with_limits(
     _bytes: &[u8],
     _budget: ImageLimits,
     _max_px: Option<u32>,
-) -> Result<(u32, u32, Vec<u8>), ImageError> {
+) -> Result<(u32, u32, Vec<u8>, crate::ColorGamut), ImageError> {
     Err(ImageError("Rust raster decoding is disabled on wasm32 without the `png` feature".into()))
 }
 

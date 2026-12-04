@@ -1,9 +1,20 @@
 //! Linear-light mip chains, built whole on a cache worker or a slice at a time where the
 //! same thread also draws frames (the browser's main thread), so it can stop between slices.
-use super::{Decoded, ImageError, Mip};
+use super::{ColorGamut, Decoded, ImageError, Mip};
 
 pub(super) fn mip_chain(width: u32, height: u32, bytes: &[u8]) -> Result<Decoded, ImageError> {
-    mip_chain_with_intrinsic(width, height, bytes, None)
+    mip_chain_with_gamut(width, height, bytes, ColorGamut::Srgb)
+}
+
+pub(super) fn mip_chain_with_gamut(
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+    gamut: ColorGamut,
+) -> Result<Decoded, ImageError> {
+    let mut decoded = mip_chain_with_intrinsic(width, height, bytes, None)?;
+    decoded.gamut = gamut;
+    Ok(decoded)
 }
 
 pub(super) fn mip_chain_with_intrinsic(
@@ -277,7 +288,7 @@ impl<'a> MipSteps<'a> {
         }
     }
 
-    pub(super) fn finish(self) -> Decoded { Decoded { mips: self.mips, motion: None, intrinsic: None } }
+    pub(super) fn finish(self) -> Decoded { Decoded { mips: self.mips, motion: None, intrinsic: None, gamut: ColorGamut::Srgb } }
 }
 
 /// Rows `rows` of `w`×`h` RGBA8 `src` halved by area, appended to `out`, summing `linear`
@@ -336,6 +347,22 @@ pub(super) fn straight_rgba(pixels: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Converts straight-alpha Display P3 RGBA8 pixels in place to clamped sRGB RGBA8 using the
+/// shared sRGB transfer LUT (zero `powf` per pixel).
+pub(crate) fn convert_display_p3_rgba_to_srgb(rgba: &mut [u8]) {
+    let srgb = &*SRGB;
+    for px in rgba.as_chunks_mut::<4>().0 {
+        if px[3] == 0 {
+            continue;
+        }
+        let lin = [srgb.decode[px[0] as usize], srgb.decode[px[1] as usize], srgb.decode[px[2] as usize]];
+        let s = rune_core::color::linear_p3_to_srgb(lin);
+        px[0] = srgb.encode(s[0], 255);
+        px[1] = srgb.encode(s[1], 255);
+        px[2] = srgb.encode(s[2], 255);
+    }
 }
 
 pub(super) fn byte(v: f32) -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 }
