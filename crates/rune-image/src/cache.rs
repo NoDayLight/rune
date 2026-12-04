@@ -2,6 +2,7 @@
 //! queue one.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use std::sync::mpsc;
@@ -24,6 +25,7 @@ use crate::from_url;
 /// threads, which every cache shares. The waker should be the one supplied by `AppSpec::setup`.
 pub struct ImageCache {
     pub(crate) entries: Mutex<HashMap<ImageId, Weak<State>>>,
+    inserts_since_sweep: AtomicUsize,
     #[cfg(not(target_arch = "wasm32"))]
     waker: rune_core::Waker,
     #[cfg(target_arch = "wasm32")]
@@ -32,11 +34,11 @@ pub struct ImageCache {
 impl ImageCache {
     #[cfg(target_arch = "wasm32")]
     pub fn new(wake: rune_core::Waker) -> Self {
-        Self { entries: Mutex::new(HashMap::new()), wake }
+        Self { entries: Mutex::new(HashMap::new()), inserts_since_sweep: AtomicUsize::new(0), wake }
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(waker: rune_core::Waker) -> Self {
-        Self { entries: Mutex::new(HashMap::new()), waker }
+        Self { entries: Mutex::new(HashMap::new()), inserts_since_sweep: AtomicUsize::new(0), waker }
     }
 
     /// PNG (APNG animates), JPEG, GIF and WebP (both animate), BMP, ICO, AVIF (with the `avif`
@@ -293,6 +295,19 @@ impl ImageCache {
         self.request_set(id, input, None)
     }
 
+    /// Amortizes dead weak-entry reclamation over `max(64, len / 8)` cold inserts so bulk
+    /// admission stays O(1) amortized instead of running an O(N) `retain` scan on every miss.
+    /// Caller must hold the `entries` mutex.
+    fn maybe_sweep_dead(&self, entries: &mut HashMap<ImageId, Weak<State>>) {
+        let inserts = self.inserts_since_sweep.load(Ordering::Relaxed) + 1;
+        if inserts >= (entries.len() / 8).max(64) {
+            entries.retain(|_, value| value.strong_count() > 0);
+            self.inserts_since_sweep.store(0, Ordering::Relaxed);
+        } else {
+            self.inserts_since_sweep.store(inserts, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn request_set(&self, id: ImageId, input: Input, srcset: Option<Arc<str>>) -> Image {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(state) = entries.get(&id).and_then(Weak::upgrade) {
@@ -315,13 +330,13 @@ impl ImageCache {
             if let Some(state) = entries.get(&id).and_then(Weak::upgrade) {
                 return Image::new(state);
             }
-            entries.retain(|_, value| value.strong_count() > 0);
+            self.maybe_sweep_dead(&mut entries);
             entries.insert(id, Arc::downgrade(image.state()));
             drop(entries);
             (self.waker)();
             return image;
         }
-        entries.retain(|_, value| value.strong_count() > 0);
+        self.maybe_sweep_dead(&mut entries);
         let url: Option<Arc<str>> = match &input {
             Input::Url(url, _) => Some(url.as_str().into()),
             #[cfg(not(target_arch = "wasm32"))]
@@ -436,5 +451,28 @@ mod tests {
 
         let srcset = cache.url_set(&[("https://example.com/pic-320.avif", 320)], 100.0, 1.0);
         assert_eq!(srcset.pixels().source_set(), Some("https://example.com/pic-320.avif 320w"));
+    }
+
+    #[test]
+    fn amortized_sweep_reclaims_dead_weak_entries() {
+        let cache = ImageCache::new(Arc::new(|| {}));
+        for i in 0..128u8 {
+            let _transient = cache.rgba(1, 1, vec![i, i.wrapping_mul(3), i.wrapping_mul(7), 255]);
+        }
+        let live = cache.rgba(1, 1, vec![250, 251, 252, 255]);
+        let entries_len = cache.entries.lock().unwrap().len();
+        assert!(entries_len <= 65, "dead weak entries should be swept periodically, got {entries_len}");
+        assert!(cache.entries.lock().unwrap().get(&live.id()).and_then(Weak::upgrade).is_some());
+
+        // With 640 live entries, the threshold scales to len / 8 (80), keeping live handles intact.
+        let held: Vec<Image> = (0..640u16)
+            .map(|i| cache.rgba(1, 1, vec![(i & 0xff) as u8, (i >> 8) as u8, 99, 255]))
+            .collect();
+        for i in 0..100u16 {
+            let _transient = cache.rgba(1, 1, vec![(i & 0xff) as u8, 200, 17, 255]);
+        }
+        let len_after = cache.entries.lock().unwrap().len();
+        assert!(len_after < held.len() + 100, "scaled sweep should reclaim dead entries, got {len_after}");
+        assert!(held.iter().all(|img| cache.entries.lock().unwrap().get(&img.id()).and_then(Weak::upgrade).is_some()));
     }
 }
