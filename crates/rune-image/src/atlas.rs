@@ -39,6 +39,7 @@ pub struct Placed {
     pub rect: [u32; 4],
     pub page: usize,
     pub premultiplied: bool,
+    pub gamut: crate::ColorGamut,
 }
 
 /// Whether `ImageAtlas` retains a full-page CPU copy (`ImagePage::data`) beside GPU textures.
@@ -169,7 +170,10 @@ impl ImageAtlas {
         let mut shown = 0;
         let mut next = None;
         let mut stream_frame: Option<Arc<Vec<crate::Mip>>> = None;
-        let premultiplied = matches!(data, FrameData::Mips(_));
+        let (premultiplied, gamut) = match &data {
+            FrameData::Mips(decoded) => (true, decoded.gamut),
+            _ => (false, crate::ColorGamut::Srgb),
+        };
         let bytes: &[u8] = match &data {
             FrameData::Mips(decoded) => {
                 let mips: &[crate::Mip] = match (&decoded.motion, now) {
@@ -280,7 +284,7 @@ impl ImageAtlas {
             let (y0, y1) = (slot.y, slot.y + h);
             page.dirty = Some(page.dirty.map_or((y0, y1), |(a, b)| (a.min(y0), b.max(y1))));
         }
-        Some((Placed { rect: [slot.x, slot.y, w, h], page: slot.page, premultiplied }, next))
+        Some((Placed { rect: [slot.x, slot.y, w, h], page: slot.page, premultiplied, gamut }, next))
     }
 
     /// Whether the atlas currently holds a slot for `pixels` at mip `level`.

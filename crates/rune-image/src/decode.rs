@@ -14,7 +14,7 @@ use crate::icc;
 use crate::image::{Image, Input};
 #[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
 use crate::mips;
-use crate::mips::{downsample_rgba_to_with_max_source, mip_chain, mip_chain_with_intrinsic};
+use crate::mips::{downsample_rgba_to_with_max_source, mip_chain, mip_chain_with_gamut, mip_chain_with_intrinsic};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::pixels;
 use crate::svg::svg_rgba_with_size_and_limits;
@@ -291,7 +291,7 @@ fn decode_alive(
         if !alive() { return None; }
         return Some(mip_chain_with_intrinsic(w, h, &rgba, Some(intrinsic)));
     }
-    let (w, h, rgba) = if avif::is_avif(&bytes) {
+    let (w, h, rgba, gamut) = if avif::is_avif(&bytes) {
         let avif_limits = if max_px.is_some() { limits.for_source_decode() } else { limits };
         let (w, h, rgba) = match avif::rgba_with_limits(&bytes, avif_limits) {
             Ok(v) => v,
@@ -304,7 +304,7 @@ fn decode_alive(
                 return Some(Err(ImageError("image exceeds pixel budget".into())));
             }
             match downsample_rgba_to_with_max_source(w, h, rgba, nw, nh, limits.max_source_side()) {
-                Ok(v) => v,
+                Ok((w, h, rgba)) => (w, h, rgba, crate::ColorGamut::Srgb),
                 Err(e) => return Some(Err(e)),
             }
         } else {
@@ -323,7 +323,7 @@ fn decode_alive(
                 return Some(Err(ImageError("image exceeds pixel budget".into())));
             }
             match downsample_rgba_to_with_max_source(w, h, rgba, nw, nh, limits.max_source_side()) {
-                Ok(v) => v,
+                Ok((w, h, rgba)) => (w, h, rgba, crate::ColorGamut::Srgb),
                 Err(e) => return Some(Err(e)),
             }
         } else {
@@ -354,10 +354,10 @@ fn decode_alive(
         }
     };
     if !alive() { return None; }
-    Some(mip_chain(w, h, &rgba))
+    Some(mip_chain_with_gamut(w, h, &rgba, gamut))
 }
 
-type DecodedRgba = (u32, u32, Vec<u8>);
+type DecodedRgba = (u32, u32, Vec<u8>, crate::ColorGamut);
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
 fn decode_still_raster_with_limits(
@@ -394,7 +394,7 @@ fn decode_still_raster_image_crate(
     bytes: &[u8],
     budget: ImageLimits,
     max_px: Option<u32>,
-) -> Result<(u32, u32, Vec<u8>), ImageError> {
+) -> Result<DecodedRgba, ImageError> {
     use image::ImageDecoder;
     let error = |e: image::ImageError| ImageError(e.to_string());
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -436,25 +436,27 @@ fn decode_still_raster_image_crate(
     if (tw, th) != (w, h) {
         // Downsample in sensor coordinates before applying EXIF orientation so rotating a large
         // source operates on the small output buffer rather than duplicating a full-size frame.
-        let (sw, sh, rgba) = match image {
+        let (sw, sh, rgba, gamut) = match image {
             // Skip the full-size RGBA8 intermediate for opaque RGB8 images that are downscaling:
-            // convert ICC in place on the 3-byte RGB8 buffer and resample directly to RGBA8.
+            // preserve Display P3 natively or convert non-P3 ICC profiles in place, then resample.
             image::DynamicImage::ImageRgb8(rgb) => {
                 let mut raw = rgb.into_raw();
-                icc::convert_rgb_to_srgb(icc.as_deref(), &mut raw);
-                mips::downsample_rgb_to_rgba_with_max_source(w, h, &raw, tw, th, source_side)?
+                let gamut = icc::resolve_rgb(icc.as_deref(), &mut raw);
+                let (sw, sh, rgba) = mips::downsample_rgb_to_rgba_with_max_source(w, h, &raw, tw, th, source_side)?;
+                (sw, sh, rgba, gamut)
             }
             other => {
                 let mut raw = other.into_rgba8().into_raw();
-                icc::convert_rgba_to_srgb(icc.as_deref(), &mut raw);
-                mips::downsample_rgba_to_with_max_source(w, h, raw, tw, th, source_side)?
+                let gamut = icc::resolve_rgba(icc.as_deref(), &mut raw);
+                let (sw, sh, rgba) = mips::downsample_rgba_to_with_max_source(w, h, raw, tw, th, source_side)?;
+                (sw, sh, rgba, gamut)
             }
         };
         let (ow, oh, rgba) = crate::scaled::apply_orientation_rgba(sw, sh, rgba, orientation)?;
         if !budget.fits(ow, oh, 4) {
             return Err(ImageError("image exceeds pixel budget".into()));
         }
-        Ok((ow, oh, rgba))
+        Ok((ow, oh, rgba, gamut))
     } else {
         let mut image = image;
         image.apply_orientation(orientation);
@@ -463,8 +465,9 @@ fn decode_still_raster_image_crate(
             return Err(ImageError("image exceeds pixel budget".into()));
         }
         let mut raw = image.into_rgba8().into_raw();
-        icc::convert_rgba_to_srgb(icc.as_deref(), &mut raw);
-        mips::downsample_rgba_to(w, h, raw, w, h)
+        let gamut = icc::resolve_rgba(icc.as_deref(), &mut raw);
+        let (dw, dh, out) = mips::downsample_rgba_to(w, h, raw, w, h)?;
+        Ok((dw, dh, out, gamut))
     }
 }
 

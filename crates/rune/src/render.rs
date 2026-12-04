@@ -82,6 +82,8 @@ mod native_surface;
 #[cfg(test)]
 mod opacity_tests;
 #[cfg(test)]
+mod p3_image_tests;
+#[cfg(test)]
 mod prewarm_tests;
 #[cfg(test)]
 pub(crate) use prewarm_tests::lock_prewarm_for_test;

@@ -417,6 +417,16 @@ impl Pixels {
         }
     }
 
+    /// Colour gamut of the currently stored pixels (`ColorGamut::DisplayP3` for native Display P3
+    /// images, `ColorGamut::Srgb` otherwise).
+    pub fn gamut(&self) -> crate::ColorGamut {
+        let frame = self.inner.frame.lock().unwrap_or_else(|e| e.into_inner());
+        match &frame.data {
+            FrameData::Mips(decoded) => decoded.gamut,
+            _ => crate::ColorGamut::Srgb,
+        }
+    }
+
     pub(crate) fn advance_ticket(&self) -> u64 {
         self.inner.ticket.fetch_add(1, Ordering::AcqRel) + 1
     }

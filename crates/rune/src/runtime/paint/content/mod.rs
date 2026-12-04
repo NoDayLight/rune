@@ -126,3 +126,15 @@ impl RuntimeCore {
         self.instances.push(inst);
     }
 }
+
+pub(super) fn image_flags(image: &rune_image::pixels::Placed, nearest: bool) -> u32 {
+    use crate::render::shader_consts::{IMAGE_FLAG_DISPLAY_P3, IMAGE_FLAG_NEAREST, IMAGE_FLAG_PREMULTIPLIED};
+    let mut flags = if image.premultiplied { IMAGE_FLAG_PREMULTIPLIED } else { 0 };
+    if image.gamut == crate::ColorGamut::DisplayP3 {
+        flags |= IMAGE_FLAG_DISPLAY_P3;
+    }
+    if nearest {
+        flags |= IMAGE_FLAG_NEAREST;
+    }
+    flags
+}

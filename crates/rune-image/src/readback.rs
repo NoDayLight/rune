@@ -17,6 +17,10 @@ pub enum CopyPixels<'a> {
 pub(crate) fn with_decoded_copy_pixels<R>(decoded: &Decoded, f: impl FnOnce(CopyPixels<'_>) -> R) -> Option<R> {
     let mip = decoded.mips.first()?;
     let full = (mip.width, mip.height);
+    if decoded.gamut == crate::ColorGamut::DisplayP3 {
+        let (w, h, rgba) = decoded_to_rgba(decoded)?;
+        return Some(f(CopyPixels::Straight { width: w, height: h, bytes: Cow::Owned(rgba) }));
+    }
     if let Some([iw, ih]) = decoded.intrinsic {
         let side = |v: f32| if v.is_finite() { v.round().max(1.0) as u32 } else { u32::MAX };
         let (nw, nh) = (side(iw), side(ih));
@@ -28,11 +32,15 @@ pub(crate) fn with_decoded_copy_pixels<R>(decoded: &Decoded, f: impl FnOnce(Copy
     Some(f(CopyPixels::PremulMip0 { width: full.0, height: full.1, bytes: &mip.pixels }))
 }
 
-/// Converts a decoded image's top mip (linear-premultiplied sRGB RGBA8) back to straight-alpha
-/// sRGB RGBA8, downsampling a 2x-rasterized SVG to its rounded intrinsic size when smaller.
+/// Converts a decoded image's top mip (linear-premultiplied RGBA8) back to straight-alpha
+/// sRGB RGBA8 (converting Display P3 to clamped sRGB when tagged), downsampling a 2x-rasterized
+/// SVG to its rounded intrinsic size when smaller.
 pub(crate) fn decoded_to_rgba(decoded: &Decoded) -> Option<(u32, u32, Vec<u8>)> {
     let mip = decoded.mips.first()?;
-    let rgba = straight_rgba(&mip.pixels);
+    let mut rgba = straight_rgba(&mip.pixels);
+    if decoded.gamut == crate::ColorGamut::DisplayP3 {
+        crate::mips::convert_display_p3_rgba_to_srgb(&mut rgba);
+    }
     let full = (mip.width, mip.height);
     let Some([iw, ih]) = decoded.intrinsic else { return Some((full.0, full.1, rgba)) };
     let side = |v: f32| if v.is_finite() { v.round().max(1.0) as u32 } else { u32::MAX };

@@ -4,6 +4,13 @@ use super::*;
 use ::image;
 use crate::icc::{MAX_PROFILE_BYTES, RgbTransform, Transform};
 
+fn assert_rgba_close(actual: &[u8], expected: &[u8], max_diff: u8, msg: &str) {
+    assert_eq!(actual.len(), expected.len(), "{msg}: len mismatch");
+    for (i, (&a, &e)) in actual.iter().zip(expected).enumerate() {
+        assert!(a.abs_diff(e) <= max_diff, "{msg}: byte {i} got {a}, expected {e} (actual={actual:?}, expected={expected:?})");
+    }
+}
+
 fn display_p3_icc() -> Vec<u8> {
     moxcms::ColorProfile::new_display_p3().encode().unwrap()
 }
@@ -148,16 +155,20 @@ fn display_p3_and_adobe_rgb_png_convert_to_srgb_reference_values() {
 
     let p3_png = encode_png_rgba(7, 1, &p3_raw, Some(display_p3_icc()));
     let decoded = decode(&p3_png).unwrap();
-    assert_eq!(decoded.mips[0].pixels, expected_raw, "decode() must convert Display P3 PNG to sRGB");
+    assert_eq!(decoded.gamut, ColorGamut::DisplayP3, "Display P3 PNG must preserve native DisplayP3 gamut");
+    assert_eq!(decoded.mips[0].pixels, p3_raw, "Display P3 PNG skips CPU moxcms clipping");
+    assert_rgba_close(&crate::readback::decoded_to_rgba(&decoded).unwrap().2, &expected_raw, 1, "to_rgba() converts Display P3 to sRGB");
     assert_eq!(png_rgba8(&p3_png).unwrap().into_raw(), expected_raw, "png_rgba8() must convert Display P3 PNG to sRGB");
 
-    // ICNS wrapping a Display P3 PNG also converts to sRGB.
+    // ICNS wrapping a Display P3 PNG also preserves DisplayP3 gamut natively.
     let mut icns = b"icns".to_vec();
     icns.extend_from_slice(&((p3_png.len() + 16) as u32).to_be_bytes());
     icns.extend_from_slice(b"icp4");
     icns.extend_from_slice(&((p3_png.len() + 8) as u32).to_be_bytes());
     icns.extend_from_slice(&p3_png);
-    assert_eq!(decode(&icns).unwrap().mips[0].pixels, expected_raw);
+    let icns_dec = decode(&icns).unwrap();
+    assert_eq!(icns_dec.gamut, ColorGamut::DisplayP3);
+    assert_eq!(icns_dec.mips[0].pixels, p3_raw);
 
     // Adobe RGB PNG matches reference sRGB values including dark tones.
     let adobe_raw = vec![200, 120, 60, 255, 10, 10, 10, 255];
@@ -184,17 +195,20 @@ fn icc_conversion_preserves_alpha_and_runs_before_premultiplication_and_downsamp
     }
     assert_eq!(straight, expected_straight);
 
-    // decode() converts to sRGB BEFORE mip_chain() premultiplies in linear sRGB light.
+    // decode() preserves Display P3 natively and premultiplies in linear Display P3 light.
     let decoded = decode(&p3_png).unwrap();
-    let expected_premul = mip_chain(alphas.len() as u32, 1, &expected_straight).unwrap();
+    assert_eq!(decoded.gamut, ColorGamut::DisplayP3);
+    let expected_premul = mip_chain(alphas.len() as u32, 1, &src).unwrap();
     assert_eq!(decoded.mips[0].pixels, expected_premul.mips[0].pixels);
 
-    // load_scaled() converts to sRGB BEFORE linear-light downsampling.
+    // load_scaled() preserves Display P3 through linear-light downsampling and converts on readback.
     let solid_8x8 = [200u8, 120, 60, 255].repeat(8 * 8);
     let big_p3_png = encode_png_rgba(8, 8, &solid_8x8, Some(display_p3_icc()));
     let scaled = decode_scaled(&big_p3_png, 2).unwrap();
+    assert_eq!(scaled.gamut, ColorGamut::DisplayP3);
     assert_eq!((scaled.mips[0].width, scaled.mips[0].height), (2, 2));
-    assert_eq!(scaled.mips[0].pixels, [213u8, 115, 43, 255].repeat(2 * 2));
+    assert_eq!(scaled.mips[0].pixels, [200u8, 120, 60, 255].repeat(2 * 2));
+    assert_rgba_close(&crate::readback::decoded_to_rgba(&scaled).unwrap().2, &[213u8, 115, 43, 255].repeat(2 * 2), 1, "scaled P3 to_rgba");
 }
 
 #[test]
@@ -281,13 +295,14 @@ fn apng_converts_every_frame_from_display_p3_to_srgb() {
 
     let p3_apng = build_apng(3, 1, &frame0, &frame1, Some(&display_p3_icc()));
     let dec = decode(&p3_apng).unwrap();
-    let expected_f0 = mip_chain(3, 1, &[213, 115, 43, 255, 0, 204, 0, 128, 128, 128, 128, 255]).unwrap();
-    let expected_f1 = mip_chain(3, 1, &[0, 204, 223, 255, 217, 42, 121, 255, 30, 122, 206, 255]).unwrap();
-    assert_eq!(dec.mips[0].pixels, expected_f0.mips[0].pixels, "APNG frame 0 converted to sRGB");
+    assert_eq!(dec.gamut, ColorGamut::DisplayP3);
+    let expected_f0 = mip_chain(3, 1, &frame0).unwrap();
+    let expected_f1 = mip_chain(3, 1, &frame1).unwrap();
+    assert_eq!(dec.mips[0].pixels, expected_f0.mips[0].pixels, "APNG frame 0 preserves Display P3");
     let motion = dec.motion.as_ref().expect("APNG decoded as animation");
     let frames = motion.eager_frames().expect("eager APNG motion");
     assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0][0].pixels, expected_f1.mips[0].pixels, "APNG frame 1 converted to sRGB");
+    assert_eq!(frames[0][0].pixels, expected_f1.mips[0].pixels, "APNG frame 1 preserves Display P3");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -316,9 +331,12 @@ fn jpeg_converts_display_p3_with_exif_orientation() {
     jpeg.extend_from_slice(&encoded[2..]);
 
     let dec = decode(&jpeg).unwrap();
+    assert_eq!(dec.gamut, ColorGamut::DisplayP3);
     assert_eq!((dec.mips[0].width, dec.mips[0].height), (8, 16));
     let px = &dec.mips[0].pixels[0..4];
-    assert!(px[0] <= 2 && px[1].abs_diff(204) <= 2 && px[2] <= 2 && px[3] == 255, "unexpected Display P3 JPEG pixel: {px:?}");
+    assert!(px[0] <= 2 && px[1].abs_diff(200) <= 2 && px[2] <= 2 && px[3] == 255, "unexpected Display P3 JPEG pixel: {px:?}");
+    let srgb = crate::readback::decoded_to_rgba(&dec).unwrap().2;
+    assert!(srgb[0] <= 2 && srgb[1].abs_diff(204) <= 2 && srgb[2] <= 2 && srgb[3] == 255);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -397,28 +415,32 @@ fn gif_still_and_animated_convert_every_frame_from_display_p3_to_srgb() {
     let raw_dec = decode(&untagged).unwrap();
     assert_eq!(&raw_dec.mips[0].pixels[0..8], &[200, 120, 60, 255, 0, 200, 0, 255]);
 
-    // Display P3 animated GIF: both frames convert to exact sRGB reference values.
+    // Display P3 animated GIF preserves native DisplayP3 across frames.
     let p3_gif = build_lossless_gif(&palette, &[f0, f1], Some(&display_p3_icc()));
     let dec = decode(&p3_gif).unwrap();
+    assert_eq!(dec.gamut, ColorGamut::DisplayP3);
     assert_eq!(
         dec.mips[0].pixels,
-        vec![213, 115, 43, 255, 0, 204, 0, 255, 128, 128, 128, 255, 250, 250, 250, 255],
+        vec![200, 120, 60, 255, 0, 200, 0, 255, 128, 128, 128, 255, 250, 250, 250, 255],
     );
     let motion = dec.motion.as_ref().expect("2-frame GIF decoded as animation");
     let frames = motion.eager_frames().expect("eager GIF motion");
     assert_eq!(frames.len(), 1);
     assert_eq!(
         frames[0][0].pixels,
-        vec![0, 204, 223, 255, 217, 42, 121, 255, 30, 122, 206, 255, 128, 128, 128, 255],
+        vec![30, 200, 220, 255, 200, 60, 120, 255, 60, 120, 200, 255, 128, 128, 128, 255],
     );
 
-    // 1-frame Display P3 GIF (still) also converts to sRGB.
+    // 1-frame Display P3 GIF (still) also preserves DisplayP3 and converts on readback.
     let p3_still_gif = build_lossless_gif(&palette, &[f0], Some(&display_p3_icc()));
     let still_dec = decode(&p3_still_gif).unwrap();
     assert!(still_dec.motion.is_none());
-    assert_eq!(
-        still_dec.mips[0].pixels,
-        vec![213, 115, 43, 255, 0, 204, 0, 255, 128, 128, 128, 255, 250, 250, 250, 255],
+    assert_eq!(still_dec.gamut, ColorGamut::DisplayP3);
+    assert_rgba_close(
+        &crate::readback::decoded_to_rgba(&still_dec).unwrap().2,
+        &[213, 115, 43, 255, 0, 204, 0, 255, 128, 128, 128, 255, 250, 250, 250, 255],
+        1,
+        "still P3 to_rgba",
     );
 }
 
@@ -493,28 +515,27 @@ fn webp_still_and_animated_convert_from_display_p3_to_srgb() {
     enc.write_image(&f0, 4, 1, image::ExtendedColorType::Rgba8).unwrap();
     let still_dec = decode(&still).unwrap();
     assert!(still_dec.motion.is_none());
-    assert_eq!(
-        still_dec.mips[0].pixels,
-        vec![213, 115, 43, 255, 0, 204, 0, 255, 128, 128, 128, 255, 250, 250, 250, 255],
+    assert_eq!(still_dec.gamut, ColorGamut::DisplayP3);
+    assert_eq!(still_dec.mips[0].pixels, f0);
+    assert_rgba_close(
+        &crate::readback::decoded_to_rgba(&still_dec).unwrap().2,
+        &[213, 115, 43, 255, 0, 204, 0, 255, 128, 128, 128, 255, 250, 250, 250, 255],
+        1,
+        "still P3 to_rgba",
     );
 
-    // Animated Display P3 WebP: both frames convert to exact sRGB reference values.
+    // Animated Display P3 WebP preserves Display P3 natively across all frames.
     let untagged = build_animated_webp(4, 1, &f0, &f1, None);
     assert_eq!(&decode(&untagged).unwrap().mips[0].pixels[0..4], &[200, 120, 60, 255]);
 
     let p3_anim = build_animated_webp(4, 1, &f0, &f1, Some(&display_p3_icc()));
     let dec = decode(&p3_anim).unwrap();
-    assert_eq!(
-        dec.mips[0].pixels,
-        vec![213, 115, 43, 255, 0, 204, 0, 255, 128, 128, 128, 255, 250, 250, 250, 255],
-    );
+    assert_eq!(dec.gamut, ColorGamut::DisplayP3);
+    assert_eq!(dec.mips[0].pixels, f0);
     let motion = dec.motion.as_ref().expect("2-frame WebP decoded as animation");
     let frames = motion.eager_frames().expect("eager WebP motion");
     assert_eq!(frames.len(), 1);
-    assert_eq!(
-        frames[0][0].pixels,
-        vec![0, 204, 223, 255, 217, 42, 121, 255, 30, 122, 206, 255, 128, 128, 128, 255],
-    );
+    assert_eq!(frames[0][0].pixels, f1);
 }
 
 #[test]
@@ -612,12 +633,17 @@ fn load_scaled_converts_display_p3_rgb_png_and_exif_jpeg_to_srgb() {
         jpeg.extend_from_slice(&encoded[2..]);
 
         let dec = decode_scaled(&jpeg, 16).unwrap();
+        assert_eq!(dec.gamut, ColorGamut::DisplayP3);
         assert_eq!((dec.mips[0].width, dec.mips[0].height), (8, 16));
         for px in dec.mips[0].pixels.as_chunks::<4>().0 {
             assert!(
-                px[0] <= 2 && px[1].abs_diff(204) <= 2 && px[2] <= 2 && px[3] == 255,
+                px[0] <= 2 && px[1].abs_diff(200) <= 2 && px[2] <= 2 && px[3] == 255,
                 "unexpected Display P3 scaled JPEG pixel: {px:?}",
             );
+        }
+        let srgb = crate::readback::decoded_to_rgba(&dec).unwrap().2;
+        for px in srgb.as_chunks::<4>().0 {
+            assert!(px[0] <= 2 && px[1].abs_diff(204) <= 2 && px[2] <= 2 && px[3] == 255);
         }
     }
 }

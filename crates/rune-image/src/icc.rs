@@ -1,10 +1,11 @@
-//! Embedded ICC colour-profile conversion to sRGB for decoded RGBA8 and RGB8 images.
+//! Embedded ICC colour-profile handling for decoded RGBA8 and RGB8 images.
 //!
-//! Matches browser and Skia image colour management: RGB ICC profiles are converted to sRGB
-//! with relative colorimetric intent (clipping out-of-gamut colours and preserving alpha).
-//! Untagged images, sRGB-equivalent profiles (detected via a 5×5×5 RGB identity probe),
-//! non-RGB profiles (grey, CMYK, Lab, XYZ), oversized profiles (> 16 MiB), and corrupt or
-//! unreadable profiles are safe no-ops that leave pixels unchanged.
+//! Display P3 profiles (detected via a 5×5×5 RGB identity probe against Display P3) are preserved
+//! untouched as [`ColorGamut::DisplayP3`] for the wide-gamut render pipeline; other RGB ICC
+//! profiles are converted to sRGB with relative colorimetric intent (clipping out-of-gamut colours
+//! and preserving alpha). Untagged images, sRGB-equivalent profiles, non-RGB profiles (grey, CMYK,
+//! Lab, XYZ), oversized profiles (> 16 MiB), and corrupt or unreadable profiles are safe no-ops
+//! that leave pixels unchanged.
 
 use std::sync::{Arc, LazyLock};
 
@@ -71,6 +72,83 @@ const PROBE_RGB: [u8; 125 * 3] = {
 };
 
 static SRGB_PROFILE: LazyLock<ColorProfile> = LazyLock::new(ColorProfile::new_srgb);
+static DISPLAY_P3_PROFILE: LazyLock<ColorProfile> = LazyLock::new(ColorProfile::new_display_p3);
+
+fn is_display_p3_profile(profile: &ColorProfile) -> bool {
+    let Ok(executor) = profile.create_transform_8bit(Layout::Rgba, &DISPLAY_P3_PROFILE, Layout::Rgba, srgb_options()) else {
+        return false;
+    };
+    let mut out = [0u8; PROBE_RGBA.len()];
+    executor.transform(&PROBE_RGBA, &mut out).is_ok() && out == PROBE_RGBA
+}
+
+/// Resolves an embedded ICC profile for animated/streaming RGBA8 frames:
+/// - Display P3 profiles skip CPU `moxcms` conversion and return `(ColorGamut::DisplayP3, None)`.
+/// - sRGB/untagged/invalid profiles return `(ColorGamut::Srgb, None)`.
+/// - Other RGB ICC profiles return `(ColorGamut::Srgb, Some(transform_to_srgb))`.
+pub(crate) fn resolve_transform(icc: Option<&[u8]>) -> (crate::ColorGamut, Option<Transform>) {
+    let Some(icc) = icc else {
+        return (crate::ColorGamut::Srgb, None);
+    };
+    let Some(profile) = parse_rgb_profile(icc) else {
+        return (crate::ColorGamut::Srgb, None);
+    };
+    if is_display_p3_profile(&profile) {
+        return (crate::ColorGamut::DisplayP3, None);
+    }
+    let Ok(executor) = profile.create_transform_8bit(Layout::Rgba, &SRGB_PROFILE, Layout::Rgba, srgb_options()) else {
+        return (crate::ColorGamut::Srgb, None);
+    };
+    let mut out = [0u8; PROBE_RGBA.len()];
+    if executor.transform(&PROBE_RGBA, &mut out).is_ok() && out != PROBE_RGBA {
+        return (crate::ColorGamut::Srgb, Some(Transform(executor)));
+    }
+    (crate::ColorGamut::Srgb, None)
+}
+
+/// Preserves Display P3 images natively without CPU `moxcms` conversion; converts other non-sRGB
+/// RGB ICC profiles to sRGB in place.
+pub(crate) fn resolve_rgba(icc: Option<&[u8]>, rgba: &mut [u8]) -> crate::ColorGamut {
+    let (gamut, transform) = resolve_transform(icc);
+    if let Some(t) = transform {
+        t.apply_rgba(rgba);
+    }
+    gamut
+}
+
+/// Resolves an embedded ICC profile for streaming RGB8 rows:
+/// - Display P3 profiles skip CPU `moxcms` conversion and return `(ColorGamut::DisplayP3, None)`.
+/// - sRGB/untagged/invalid profiles return `(ColorGamut::Srgb, None)`.
+/// - Other RGB ICC profiles return `(ColorGamut::Srgb, Some(transform_to_srgb))`.
+pub(crate) fn resolve_rgb_transform(icc: Option<&[u8]>) -> (crate::ColorGamut, Option<RgbTransform>) {
+    let Some(icc) = icc else {
+        return (crate::ColorGamut::Srgb, None);
+    };
+    let Some(profile) = parse_rgb_profile(icc) else {
+        return (crate::ColorGamut::Srgb, None);
+    };
+    if is_display_p3_profile(&profile) {
+        return (crate::ColorGamut::DisplayP3, None);
+    }
+    let Ok(executor) = profile.create_transform_8bit(Layout::Rgb, &SRGB_PROFILE, Layout::Rgb, srgb_options()) else {
+        return (crate::ColorGamut::Srgb, None);
+    };
+    let mut out = [0u8; PROBE_RGB.len()];
+    if executor.transform(&PROBE_RGB, &mut out).is_ok() && out != PROBE_RGB {
+        return (crate::ColorGamut::Srgb, Some(RgbTransform(executor)));
+    }
+    (crate::ColorGamut::Srgb, None)
+}
+
+/// Preserves Display P3 RGB8 images natively without CPU `moxcms` conversion; converts other
+/// non-sRGB RGB ICC profiles to sRGB in place.
+pub(crate) fn resolve_rgb(icc: Option<&[u8]>, rgb: &mut [u8]) -> crate::ColorGamut {
+    let (gamut, transform) = resolve_rgb_transform(icc);
+    if let Some(t) = transform {
+        t.apply_rgb(rgb);
+    }
+    gamut
+}
 
 fn parse_rgb_profile(icc: &[u8]) -> Option<ColorProfile> {
     if icc.is_empty() || icc.len() > MAX_PROFILE_BYTES {
@@ -137,6 +215,7 @@ impl RgbTransform {
     ///
     /// Returns `None` when `icc` is empty, exceeds [`MAX_PROFILE_BYTES`], cannot be parsed, is
     /// not an RGB profile, or maps the 125-colour probe identically to sRGB.
+    #[cfg(test)]
     pub(crate) fn to_srgb(icc: &[u8]) -> Option<Self> {
         let profile = parse_rgb_profile(icc)?;
         let executor = profile
@@ -171,6 +250,7 @@ pub(crate) fn convert_rgba_to_srgb(icc: Option<&[u8]>, rgba: &mut [u8]) {
 }
 
 /// Converts `rgb` in place to sRGB when `icc` carries a non-identity RGB ICC profile.
+#[cfg(test)]
 pub(crate) fn convert_rgb_to_srgb(icc: Option<&[u8]>, rgb: &mut [u8]) {
     if let Some(transform) = icc.and_then(RgbTransform::to_srgb) {
         transform.apply_rgb(rgb);

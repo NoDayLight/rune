@@ -104,6 +104,11 @@ impl Image {
     pub fn is_animated(&self) -> bool {
         self.decoded().and_then(Result::ok).is_some_and(|d| d.motion.is_some())
     }
+    /// Colour gamut of the decoded image (`Srgb` while pending, on error, or for standard images;
+    /// `DisplayP3` for Display P3 wide-gamut images preserved natively for the shader).
+    pub fn gamut(&self) -> crate::ColorGamut {
+        self.decoded().and_then(Result::ok).map_or(crate::ColorGamut::Srgb, |d| d.gamut)
+    }
     pub fn is_ready(&self) -> bool { self.0.decoded.get().is_some() }
     pub fn error(&self) -> Option<&ImageError> { self.0.decoded.get()?.as_ref().err().map(|f| &f.error) }
     /// Returns `true` when this image finished resolving and failed specifically because the
