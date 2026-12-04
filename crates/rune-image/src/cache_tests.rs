@@ -239,3 +239,38 @@ fn rgba_error_display_and_image_error_conversion() {
     let err: &dyn std::error::Error = &oversized;
     assert!(err.source().is_none());
 }
+
+#[test]
+fn load_keyed_deduplicates_by_caller_key_and_separates_domains() {
+    let cache = ImageCache::new(Arc::new(|| {}));
+    let mut png = Vec::new();
+    {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([220, 40, 20, 255]));
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    }
+    let key: ImageId = [0x42; 32];
+    let a = cache.load_keyed(key, png.clone());
+
+    struct UnreadBytes;
+    impl From<UnreadBytes> for Arc<[u8]> {
+        fn from(_: UnreadBytes) -> Self {
+            panic!("load_keyed must not convert bytes on cache hit");
+        }
+    }
+    let b = cache.load_keyed(key, UnreadBytes);
+    assert!(Arc::ptr_eq(a.state(), b.state()), "identical caller key must deduplicate without converting bytes");
+    assert_eq!(a.wait(), Ok([2, 2]));
+
+    let default_lim = cache.load_keyed_with_limits(key, UnreadBytes, ImageLimits::default());
+    assert!(Arc::ptr_eq(a.state(), default_lim.state()), "default limits must share with load_keyed");
+
+    let tight = ImageLimits::new().with_max_side(1);
+    let rejected = cache.load_keyed_with_limits(key, png.clone(), tight);
+    let rejected_hit = cache.load_keyed_with_limits(key, UnreadBytes, tight);
+    assert!(Arc::ptr_eq(rejected.state(), rejected_hit.state()), "limited hit must not convert bytes");
+    assert!(!Arc::ptr_eq(a.state(), rejected.state()), "tight limits must not collide with load_keyed");
+    assert!(rejected.wait().is_err());
+
+    let unkeyed = cache.load(png);
+    assert!(!Arc::ptr_eq(a.state(), unkeyed.state()), "load_keyed must be domain-separated from load");
+}

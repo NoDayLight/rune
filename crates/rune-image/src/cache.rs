@@ -91,6 +91,39 @@ impl ImageCache {
         self.request(id, Input::Encoded(bytes))
     }
 
+    /// Like [`ImageCache::load`], deduplicating by a caller-supplied [`ImageId`] instead of
+    /// hashing `bytes` on the calling thread. Cache hits return in O(1) without converting or
+    /// copying `bytes`; on a miss, pass an `Arc<[u8]>` to avoid copying into the worker queue.
+    /// Entries are domain-separated from [`ImageCache::load`]; distinct payloads must not reuse
+    /// the same `key`.
+    pub fn load_keyed(&self, key: ImageId, bytes: impl Into<Arc<[u8]>>) -> Image {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"rune-keyed\0");
+        hash.update(&key);
+        let id = *hash.finalize().as_bytes();
+        if let Some(hit) = self.lookup(id) {
+            return hit;
+        }
+        self.request(id, Input::Encoded(bytes.into()))
+    }
+
+    /// Like [`ImageCache::load_keyed`], enforcing per-load [`ImageLimits`]. Default limits share
+    /// cache entries with [`ImageCache::load_keyed`]; tighter limits use a distinct key.
+    pub fn load_keyed_with_limits(&self, key: ImageId, bytes: impl Into<Arc<[u8]>>, limits: ImageLimits) -> Image {
+        if limits.is_default() {
+            return self.load_keyed(key, bytes);
+        }
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"rune-keyed-limited\0");
+        hash_limits(&mut hash, limits);
+        hash.update(&key);
+        let id = *hash.finalize().as_bytes();
+        if let Some(hit) = self.lookup(id) {
+            return hit;
+        }
+        self.request(id, Input::EncodedLimited(bytes.into(), limits))
+    }
+
     /// Like [`ImageCache::load`], but enforces caller-supplied per-load [`ImageLimits`] (clamped
     /// to Rune's global ceiling) during preflight, inside the native AVIF `rav1d` decoder
     /// (`frame_size_limit`), and before raster buffer allocation.
@@ -414,6 +447,11 @@ impl ImageCache {
             waker: self.waker.clone(),
         }));
         ticket
+    }
+
+    fn lookup(&self, id: ImageId) -> Option<Image> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.get(&id).and_then(Weak::upgrade).map(Image::new)
     }
 
     pub(crate) fn request(&self, id: ImageId, input: Input) -> Image {
