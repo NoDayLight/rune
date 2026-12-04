@@ -239,3 +239,26 @@ fn rgba_error_display_and_image_error_conversion() {
     let err: &dyn std::error::Error = &oversized;
     assert!(err.source().is_none());
 }
+
+#[test]
+fn amortized_sweep_reclaims_dead_weak_entries() {
+    let cache = ImageCache::new(Arc::new(|| {}));
+    for i in 0..128u8 {
+        let _transient = cache.rgba(1, 1, vec![i, i.wrapping_mul(3), i.wrapping_mul(7), 255]);
+    }
+    let live = cache.rgba(1, 1, vec![250, 251, 252, 255]);
+    let entries_len = cache.entries.lock().unwrap().len();
+    assert!(entries_len <= 65, "dead weak entries should be swept periodically, got {entries_len}");
+    assert!(cache.entries.lock().unwrap().get(&live.id()).and_then(Weak::upgrade).is_some());
+
+    // With 640 live entries, the threshold scales to len / 8 (80), keeping live handles intact.
+    let held: Vec<Image> = (0..640u16)
+        .map(|i| cache.rgba(1, 1, vec![(i & 0xff) as u8, (i >> 8) as u8, 99, 255]))
+        .collect();
+    for i in 0..100u16 {
+        let _transient = cache.rgba(1, 1, vec![(i & 0xff) as u8, 200, 17, 255]);
+    }
+    let len_after = cache.entries.lock().unwrap().len();
+    assert!(len_after < held.len() + 100, "scaled sweep should reclaim dead entries, got {len_after}");
+    assert!(held.iter().all(|img| cache.entries.lock().unwrap().get(&img.id()).and_then(Weak::upgrade).is_some()));
+}

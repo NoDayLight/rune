@@ -2,6 +2,7 @@
 //! queue one.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use std::sync::mpsc;
@@ -57,11 +58,12 @@ impl From<RgbaError> for ImageError {
 /// threads, which every cache shares. The waker should be the one supplied by `AppSpec::setup`.
 pub struct ImageCache {
     pub(crate) entries: Mutex<HashMap<ImageId, Weak<State>>>,
+    inserts_since_sweep: AtomicUsize,
     waker: rune_core::Waker,
 }
 impl ImageCache {
     pub fn new(waker: rune_core::Waker) -> Self {
-        Self { entries: Mutex::new(HashMap::new()), waker }
+        Self { entries: Mutex::new(HashMap::new()), inserts_since_sweep: AtomicUsize::new(0), waker }
     }
 
     /// PNG (APNG animates), JPEG, GIF and WebP (both animate), BMP, ICO, AVIF (with the `avif`
@@ -420,6 +422,19 @@ impl ImageCache {
         self.request_set(id, input, None)
     }
 
+    /// Amortizes dead weak-entry reclamation over `max(64, len / 8)` cold inserts so bulk
+    /// admission stays O(1) amortized instead of running an O(N) `retain` scan on every miss.
+    /// Caller must hold the `entries` mutex.
+    fn maybe_sweep_dead(&self, entries: &mut HashMap<ImageId, Weak<State>>) {
+        let inserts = self.inserts_since_sweep.load(Ordering::Relaxed) + 1;
+        if inserts >= (entries.len() / 8).max(64) {
+            entries.retain(|_, value| value.strong_count() > 0);
+            self.inserts_since_sweep.store(0, Ordering::Relaxed);
+        } else {
+            self.inserts_since_sweep.store(inserts, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn request_set(&self, id: ImageId, input: Input, srcset: Option<Arc<str>>) -> Image {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(state) = entries.get(&id).and_then(Weak::upgrade) {
@@ -442,13 +457,13 @@ impl ImageCache {
             if let Some(state) = entries.get(&id).and_then(Weak::upgrade) {
                 return Image::new(state);
             }
-            entries.retain(|_, value| value.strong_count() > 0);
+            self.maybe_sweep_dead(&mut entries);
             entries.insert(id, Arc::downgrade(image.state()));
             drop(entries);
             (self.waker)();
             return image;
         }
-        entries.retain(|_, value| value.strong_count() > 0);
+        self.maybe_sweep_dead(&mut entries);
         let url: Option<Arc<str>> = match &input {
             Input::Url(url, _) => Some(url.as_str().into()),
             #[cfg(target_arch = "wasm32")]
