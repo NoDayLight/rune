@@ -2,6 +2,7 @@
 //! delays, and the hover and press tracks hover styles and press scales animate.
 use super::*;
 
+mod carry;
 mod hold;
 pub(in crate::runtime) use hold::HoverHold;
 use hold::{Flip, FlipKind, Within, retain_active_track, scroll_carries, track_active_id};
@@ -761,13 +762,7 @@ impl RuntimeCore {
         let held = held.unwrap_or_else(|| {
             let top = top_cached.unwrap_or_else(|| self.pos_top());
             self.pointer.hover_hold.active_tracks = std::mem::take(&mut active_tracks);
-            let mut within = std::mem::take(&mut self.pointer.hover_hold.within);
-            let tracked = self.within_tracked();
-            if tracked { self.within_next(top, &mut within); }
-            let captured = self.hover_captured_path();
-            let hovered = (!self.pointer.left()).then_some(self.pointer.pos).flatten().filter(|_| self.pointer.hover_may_hold()).and_then(|(x, y)| self.hover_target(top, x, y)).filter(|&i| self.capture_allows_hovered(i, captured));
-            let held = self.decide_hold(hovered, tracked.then_some(&within), Some(&flips), top);
-            self.pointer.hover_hold.within = within;
+            let held = self.pass_hold(top, &flips);
             active_tracks = std::mem::take(&mut self.pointer.hover_hold.active_tracks);
             held
         });
@@ -822,3 +817,6 @@ mod within_tests;
 #[cfg(test)]
 #[path = "../hover_capture_tests.rs"]
 mod capture_tests;
+#[cfg(test)]
+#[path = "../hover_build_tests.rs"]
+mod build_tests;
