@@ -2,8 +2,8 @@
 //! faded out already, sits under a parent that hid at once, or lies out of the window or its
 //! clips with everything it holds (a filtered list's rows scrolled out of view). It goes at
 //! once rather than fading where nothing shows; what mounts out of sight enters at once, and a
-//! node out of sight before and after (or transparent, or under a clip with no area) lands its
-//! layout and colours. Likewise a virtual row that
+//! node out of sight before and after (or transparent with nothing short of a commit to reveal
+//! it, or under a clip with no area) lands its layout and colours. Likewise a virtual row that
 //! a change mounted with its entrance but that landed out of view lands its entrance at once,
 //! and one nobody saw that a filter brings into view enters like the rows new to it.
 use super::*;
@@ -196,13 +196,16 @@ impl RuntimeCore {
         inner.resize(nodes.len(), (window, [0.0f64; 2], [0.0f64; 2]));
         after.clear();
         after.resize(nodes.len(), false);
-        // Per node: the opacity it rests at, its ancestors' included. A live opacity or a loop
-        // may show it whatever it rests at.
+        // Per node: the most opacity it can show without a commit, its ancestors' included. A
+        // live opacity or a loop may show it whatever it rests at.
         alpha.clear();
         alpha.resize(nodes.len(), 1.0f32);
         for (i, n) in nodes.iter().enumerate() {
-            // A hover group's hidden actions (`El::group_opacity`) rest at their rest level.
-            let own = if n.looping.is_some() || n.live.iter().any(|b| b.property == crate::live::Property::Opacity) { 1.0 } else { n.vis.opacity * n.vis.group_opacity.map_or(1.0, |g| g[0].max(0.0)) };
+            // A hover group's hidden actions (`El::group_opacity`) show at their hovered level
+            // once the pointer or focus arrives, which may be while their layout still moves:
+            // landed, they would show at their destination, apart from a parent still on its
+            // way. Hit testing counts that level too (`Inh::hit_opacity`).
+            let own = if n.looping.is_some() || n.live.iter().any(|b| b.property == crate::live::Property::Opacity) { 1.0 } else { n.vis.opacity * n.vis.group_opacity.map_or(1.0, |g| g[0].max(g[1]).max(0.0)) };
             alpha[i] = own * n.parent().filter(|&p| p < i).map_or(1.0, |p| alpha[p]);
             let (clip, shift_min, shift_max) = match n.parent() {
                 Some(p) if n.above.is_none() && p < i => inner[p],

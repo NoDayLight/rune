@@ -294,3 +294,91 @@ fn virtual_growth_row_under_zero_scale_ancestor_is_not_trapped_in_entering() {
     let op = pres.opacity;
     assert!((op - 1.0).abs() < 1e-3, "unseen zero-scale entrance lands immediately once g.h advances, got {op}");
 }
+
+/// A row that widens on a commit, holding a hover-only action at its end, a plain transparent
+/// mark in its middle, and the pointer away from it.
+struct Widen {
+    wide: bool,
+}
+
+fn widen_view(s: &Widen, _cx: &mut Cx<Widen>) -> El {
+    col().w_full().h_full().child(
+        crate::el::row()
+            .key("row")
+            .hover_group()
+            .w(if s.wide { 400.0 } else { 200.0 })
+            .h(40.0)
+            .justify_between()
+            .fill(Color::WHITE)
+            .child(el().key("name").size(60.0, 20.0).fill(Color::BLACK))
+            .child(el().key("ghost").size(20.0, 20.0).fill(Color::BLACK).opacity(0.0))
+            .child(el().key("action").size(20.0, 20.0).fill(Color::BLACK).group_opacity(0.0, 1.0)),
+    )
+}
+
+fn widen_rect(rt: &Runtime<Widen>, key: &str) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).expect("mounted").rect
+}
+
+fn opacity_of(rt: &Runtime<Widen>, key: &str) -> f32 {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).expect("mounted").opacity
+}
+
+#[test]
+fn hover_revealed_action_moves_with_its_row_instead_of_landing_unseen() {
+    let mut rt = Runtime::new(Widen { wide: false }, widen_view, (500.0, 200.0), Env::new(true, 1.0));
+    rt.set_system_reduced_motion(false);
+    rt.frame(0.0);
+    rt.frame(1.0 / 120.0);
+
+    rt.update(|s, tx| {
+        s.wide = true;
+        tx.animated();
+    });
+    let mut frames = 0;
+    let mut mid = false;
+    let mut shown = false;
+    for f in 0..240 {
+        let moving = rt.frame(1.0 / 120.0);
+        let row = widen_rect(&rt, "row");
+        let act = widen_rect(&rt, "action");
+        mid |= row[2] > 201.0 && row[2] < 399.0;
+        shown |= mid && row[2] < 399.0 && opacity_of(&rt, "action") > 0.5;
+        // The pointer arrives mid-spring: the action shows wherever its rect is.
+        if f == 3 {
+            rt.pointer_move(row[0] + 10.0, row[1] + 10.0);
+        }
+        assert!(
+            act[0] + act[2] <= row[0] + row[2] + 0.5,
+            "frame {f}: the action must stay inside its row as it grows (row right {}, action right {})",
+            row[0] + row[2],
+            act[0] + act[2]
+        );
+        frames += 1;
+        if !moving {
+            break;
+        }
+    }
+    assert!(mid && frames > 3, "the row must grow on its layout spring");
+    assert!(shown, "the pointer lit the action while its row was still growing");
+}
+
+#[test]
+fn transparent_mark_nothing_reveals_still_lands_its_layout() {
+    let mut rt = Runtime::new(Widen { wide: false }, widen_view, (500.0, 200.0), Env::new(true, 1.0));
+    rt.set_system_reduced_motion(false);
+    rt.frame(0.0);
+    rt.frame(1.0 / 120.0);
+    rt.update(|s, tx| {
+        s.wide = true;
+        tx.animated();
+    });
+    rt.frame(1.0 / 120.0);
+    let row = widen_rect(&rt, "row");
+    assert!(row[2] < 399.0, "the row is still growing");
+    // Nothing reveals the ghost without a commit, so it lands where it will rest at once.
+    let ghost = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("ghost")).expect("mounted");
+    assert_eq!(ghost.rect, ghost.target, "the ghost lands at once");
+    let action = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("action")).expect("mounted");
+    assert_ne!(action.rect, action.target, "the action moves with its row");
+}
