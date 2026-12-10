@@ -317,6 +317,8 @@ impl RuntimeCore {
                     && !was_exiting
                     && !self.reduced_motion;
                 let mount = if enters_at_once || nodes[i].instant_entrances() || nodes[i].virtual_mount() || quiet_row || self.enters_unseen(&nodes, &unseen, i) { Mount::Initial } else { Mount::Animated };
+                // Shown whole at once out of sight, or inside `El::instant_changes`: a cut the trace marks.
+                if mount == Mount::Initial && !first && !tx.commit.lands() && (nodes[i].instant_changes() || self.enters_unseen(&nodes, &unseen, i)) { self.note_landed_entrance(id); }
                 exits::sync_transition_motion(&mut self.scene, id, &nodes[i]);
                 self.scene.insert_delayed(id, spec, mount, nodes[i].vis.enter_delay);
                 if self.scene.phase(id) != Some(PresencePhase::Present) { scratch.entering_ids.insert(id); }
@@ -491,6 +493,7 @@ impl RuntimeCore {
                         if parent_dh.is_empty() { parent_dh.resize(nodes.len(), 0.0); }
                         parent_dh[i] = scene_rect.h - prev.h;
                     }
+                    if was_present && (out_of_sight || nodes[i].instant_changes()) { self.note_landed_frame(id, scene_rect, frame_anim); }
                     self.scene.set_frame(id, scene_rect, frame_anim);
                 }
                 let quiet = (lands && !riding) || out_of_sight || hidden_snap;
@@ -506,6 +509,7 @@ impl RuntimeCore {
                         self.scene.animate(id, prop::OPACITY, nodes[i].vis.opacity, anim);
                     }
                 } else {
+                    if quiet && was_present && (out_of_sight || nodes[i].instant_changes()) { self.note_landed_opacity(id, nodes[i].vis.opacity); }
                     self.set_or_anim(id, prop::OPACITY, nodes[i].vis.opacity, spring_l, quiet);
                 }
             }
@@ -702,6 +706,7 @@ impl RuntimeCore {
             self.tree.exit_slots.clear();
         } else {
             let mut pruned = apply_scratch::take_cleared(&mut scratch.pruned);
+            self.note_cut_gone(&old_nodes, &drew_nothing);
             exits::retire_removed_nodes(
                 &mut self.tree.node_index, &mut self.scene, &taffy, &self.commit.virtuals, &self.motion.flying,
                 &mut self.text, self.env.scale, self.reduced_motion,

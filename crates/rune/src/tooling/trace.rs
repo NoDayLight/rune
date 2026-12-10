@@ -338,6 +338,12 @@ impl Trace {
         }
         let gone: Vec<u32> = self.states.keys().copied().filter(|id| !seen.contains(id)).collect();
         // A settle unmounts what it replaces at once: a cut (transition | opacity) at its last place.
+        // So do `El::instant_changes` and Rune's own exits nobody would see (`motion/landed.rs`).
+        let cut_gone: HashSet<u32> = if rt.landed.any_gone() {
+            self.ids.iter().filter(|(path, _)| rt.landed.gone(path) != 0).map(|(_, &id)| id).collect()
+        } else {
+            HashSet::new()
+        };
         let mut cuts = Vec::new();
         for id in &gone {
             self.described.remove(id);
@@ -346,7 +352,7 @@ impl Trace {
                 for name in names { self.channels.remove(&name); }
             }
             if let Some((q, ..)) = self.states.remove(id)
-                && settled
+                && (settled || cut_gone.contains(id))
             {
                 let [x, y, w, h] = [q[0], q[1], q[2], q[3]].map(|v| v as f64 / 100.0);
                 cuts.push(json!([id, x, y, w, h, rune_motion::Intent::TRANSITION | rune_motion::Intent::OPACITY, 0]));
@@ -727,3 +733,6 @@ fn video_json(v: &crate::video::Snapshot) -> Value {
 #[cfg(test)]
 #[path = "trace_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "trace_landed_tests.rs"]
+mod landed_tests;

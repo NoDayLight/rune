@@ -123,7 +123,9 @@ pub struct ElementInfo {
     pub scrolled: [f32; 2],
     /// Invisible estimated extent of a virtual list, not a drawable surface.
     pub virtual_extent: bool,
-    /// Property-specific intentional cuts for 1:1 live bindings (never smoothed bindings).
+    /// Intentional cuts, as `--trace` intent bits: 1:1 live bindings (never smoothed ones),
+    /// `El::motion_intent` steps and cuts, and on the frames they land, changes inside
+    /// `El::instant_changes` and Rune's own landings of what nobody would see.
     pub live_intent: u32,
     /// On the focused text field: its caret line in window points (see [`Cx::caret`]).
     pub caret: Option<[f32; 4]>,
@@ -341,7 +343,7 @@ impl RuntimeCore {
         #[cfg(test)]
         ELEMENTS_BUILDS.with(|c| c.set(c.get() + 1));
         fn intent(n: &Node) -> u32 {
-            n.live.iter().filter(|b| b.enter.is_none()).fold(0, |bits, b| bits | match b.property {
+            n.live.iter().filter(|b| b.enter.is_none()).fold(motion::landed::declared_cuts(n.vis.motion_intent), |bits, b| bits | match b.property {
                 crate::live::Property::Offset => 1,
                 crate::live::Property::Scale | crate::live::Property::Rotation | crate::live::Property::RotateY | crate::live::Property::Rect | crate::live::Property::WidthFrac | crate::live::Property::HeightFrac | crate::live::Property::Width | crate::live::Property::Height => 1 | 2,
                 crate::live::Property::Opacity => 4,
@@ -400,7 +402,7 @@ impl RuntimeCore {
                 let mut in_growing_row = false;
                 let mut scrolling = false;
                 let mut scrolled = [0.0; 2];
-                let mut live_intent = intent(n);
+                let mut live_intent = intent(n) | self.landed.of(n.id);
                 // Held at its landing width this frame: its re-layout is the design.
                 if self.motion.holds_landing(n.id) {
                     live_intent |= 1 | 2;

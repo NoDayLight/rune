@@ -564,6 +564,8 @@ runtime_core_fields! {
     pub animating: bool,
     /// This frame's commit landed every track (`Tx::settle`): a deliberate cut.
     pub settled: bool,
+    /// While tracing, what this frame landed at once by declaration or out of sight.
+    pub(crate) landed: motion::landed::Landed,
     /// Transparent native surfaces/headless exports clear to transparent black (`pub(crate)` to keep
     /// clear-color state encapsulated; read via [`Runtime::transparent`] — copy before borrowing
     /// `&mut rt.state` — and update via [`Runtime::set_transparent`]).
