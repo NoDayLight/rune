@@ -776,3 +776,6 @@ mod review_tests;
 #[cfg(test)]
 #[path = "live_text_reflow_tests.rs"]
 mod live_text_reflow_tests;
+#[cfg(test)]
+#[path = "live_text_reflow_rebuild_tests.rs"]
+mod live_text_reflow_rebuild_tests;
