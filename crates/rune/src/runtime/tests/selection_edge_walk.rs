@@ -269,6 +269,14 @@ impl Walk {
         for _ in 0..60 {
             if !self.rt.frame(FRAME) { break; }
         }
+        // A wheel's hover hold ends on a wake of its own a moment after the scroll stops
+        // (`ScrollState::hand`): take that frame too, so no hold armed on the old clock is still
+        // due once the clock is set back.
+        for _ in 0..4 {
+            let held = self.rt.scroll.scrolls.values().any(|s| s.hand_at(self.rt.clock));
+            let Some(due) = self.rt.wake_deadline().filter(|_| held) else { break };
+            self.rt.frame((due - self.rt.clock).max(0.0));
+        }
         self.rt.clock = 0.0;
     }
 

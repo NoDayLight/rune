@@ -2,11 +2,12 @@
 use super::*;
 
 /// Hover under a pointer that hasn't moved while layout carries content under it: a row
-/// expanding and the rows below sliding, a growth stack, a flight, a glide the app asked for.
-/// As on macOS, where tracking areas enter and exit as the mouse moves and re-sync once layout
-/// settles, hover doesn't light each row that passes: it waits for the motion to settle or the
-/// pointer to move. What leaves the tree or turns inert lets go at once, and presses are never
-/// held.
+/// expanding and the rows below sliding, a growth stack, a flight, a glide the app asked for,
+/// a hand's wheel or trackpad scroll. As on macOS, where tracking areas enter and exit as the
+/// mouse moves and re-sync once layout settles, hover doesn't light each row that passes: it
+/// waits for the motion to settle or the pointer to move. What leaves the tree or turns inert
+/// lets go at once, and presses are never held. Under a hand's scroll, what the scroll carries
+/// off the pointer lets go too, on its own exit curves: only entering waits.
 #[derive(Default)]
 pub(in crate::runtime) struct HoverHold {
     pub(super) hold: Hold,
@@ -39,8 +40,8 @@ pub(super) enum Hold {
     Free,
     /// The last pass held hover: moving layout carried an element whose hover would change.
     Held,
-    /// The pointer moved, pressed or a hand scrolled while layout moved: hover follows the
-    /// pointer until the motion settles.
+    /// The pointer moved or pressed while layout moved (or an app's hand glide or keys
+    /// scrolled): hover follows the pointer until the motion settles.
     Released,
 }
 
@@ -119,9 +120,10 @@ pub(super) struct Within {
 }
 
 /// Viewport `s` moves content under a still pointer on its own at `now`: a glide, an app's
-/// instant scrolls frame after frame (a glide it steps itself), or slack letting rows down.
+/// instant scrolls frame after frame (a glide it steps itself), slack letting rows down, or a
+/// hand's wheel, trackpad or fling until a moment after its last step (`ScrollState::hand`).
 pub(super) fn scroll_carries(s: &ScrollState, now: f64) -> bool {
-    s.glide().is_some() || s.mode.wheel().is_some() || s.x.carried() || s.hold_at(now) || s.slack.moving()
+    s.glide().is_some() || s.mode.wheel().is_some() || s.x.carried() || s.hold_at(now) || s.hand_at(now) || s.slack.moving()
 }
 
 pub(super) fn retain_active_track(scene: &mut Scene, n: &Node, exiting: bool, id: NodeId, changed: &mut bool) -> bool {

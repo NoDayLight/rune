@@ -22,8 +22,8 @@ impl capture::PointerState {
         self.pos.is_some() && !self.press.is_held() && !self.long_press.has_active_drag() && !self.hover_hold.released()
     }
 
-    /// The pointer moved or pressed, or a hand scrolled: hover follows the pointer through the
-    /// layout moving now, until it settles.
+    /// The pointer moved or pressed, or an app's hand glide or keys scrolled: hover follows the
+    /// pointer through the layout moving now, until it settles.
     #[inline]
     pub(super) fn release_hover_hold(&mut self, layout_moving: impl FnOnce() -> bool) {
         let before = self.hover_hold.hold;
@@ -154,13 +154,53 @@ impl RuntimeCore {
             h
         };
         self.pointer.hover_hold.set_held(held);
-        if tracked { self.apply_within(&within.inside, held); }
-        self.pointer.hover_hold.within = within;
-        self.apply_hovered(hovered, held);
-        self.apply_hover_hit(hover_top, held);
-        self.refresh_link_hover(held);
+        if held && self.hand_scrolling() {
+            // A hand's scroll holds only what would enter: what it carries off the pointer
+            // leaves now, and what it brings under waits for the scroll to settle.
+            let (hovered, hit) = (self.held_stays(self.pointer.hovered.as_deref(), pos_top), self.held_stays(self.pointer.hover_hit.as_deref(), pos_top));
+            if tracked { self.within_stays(&mut within); self.apply_within(&within.inside, false); }
+            self.pointer.hover_hold.within = within;
+            self.apply_hovered(hovered, false);
+            self.apply_hover_hit(hit, false);
+            let link_held = self.pointer.link_hover.as_deref().and_then(|l| self.hover_live(&l.path)).is_some_and(|i| !self.hand_carries(i));
+            self.refresh_link_hover_entering(link_held, false);
+        } else {
+            if tracked { self.apply_within(&within.inside, held); }
+            self.pointer.hover_hold.within = within;
+            self.apply_hovered(hovered, held);
+            self.apply_hover_hit(hover_top, held);
+            self.refresh_link_hover(held);
+        }
         self.pointer.hover_dirty = true;
         held
+    }
+
+    /// A hand's wheel, trackpad or fling is scrolling some viewport (`ScrollState::hand`).
+    fn hand_scrolling(&self) -> bool {
+        !self.scroll.scrolls.is_empty() && self.scroll.scrolls.values().any(|s| s.hand_at(self.clock))
+    }
+
+    /// A hand's scroll carries element `i`: a hold lets it leave once it's carried off the
+    /// pointer, on its own exit curves, and keeps it from entering until the scroll settles or
+    /// the pointer moves.
+    fn hand_carries(&self, i: usize) -> bool {
+        std::iter::successors(self.tree.nodes[i].parent(), |&k| self.tree.nodes[k].parent())
+            .any(|k| self.scroll.scrolls.get(&self.tree.nodes[k].id).is_some_and(|s| s.hand_at(self.clock)))
+    }
+
+    /// The held element at `path`, unless a hand's scroll carried it off the pointer (`top`).
+    fn held_stays(&self, path: Option<&str>, top: Option<usize>) -> Option<usize> {
+        path.and_then(|p| self.hover_live(p)).filter(|&i| !self.hand_carries(i) || self.pointer_hovers(i, top))
+    }
+
+    /// Narrows `w` to what the pointer was inside and still holds there: what a hand's scroll
+    /// carried off the pointer leaves, and nothing enters.
+    fn within_stays(&self, w: &mut Within) {
+        let inside: Vec<usize> = self.pointer.hover_within.iter().filter_map(|p| self.hover_live(p))
+            .filter(|&i| !self.hand_carries(i) || w.inside.contains(&i))
+            .collect();
+        w.inside = inside;
+        w.entering.clear();
     }
 
     fn apply_hover_hit(&mut self, mut top: Option<usize>, held: bool) {
@@ -185,7 +225,12 @@ impl RuntimeCore {
         let hovered = (!touch && !self.pointer.left()).then_some(self.pointer.pos).flatten().filter(|_| self.pointer.hover_may_hold()).and_then(|(x, y)| self.hover_target(top, x, y)).filter(|&i| self.capture_allows_hovered(i, captured));
         let held = self.decide_hold(hovered, Some(&within), None, top);
         self.pointer.hover_hold.set_held(held);
-        self.apply_within(&within.inside, held);
+        if held && self.hand_scrolling() {
+            self.within_stays(&mut within);
+            self.apply_within(&within.inside, false);
+        } else {
+            self.apply_within(&within.inside, held);
+        }
         self.pointer.hover_hold.within = within;
         self.pointer.hover_dirty = true;
     }
@@ -407,7 +452,11 @@ impl RuntimeCore {
 
     /// Updates `El::on_link_hover` state against the current hovered link and queues
     /// `Action::LinkHover` only on transitions.
-    pub(in crate::runtime) fn refresh_link_hover(&mut self, held: bool) {
+    pub(in crate::runtime) fn refresh_link_hover(&mut self, held: bool) { self.refresh_link_hover_entering(held, true) }
+
+    /// [`Self::refresh_link_hover`]; without `enters`, a link other than the hovered one is not
+    /// entered (a hand's scroll carrying it under the pointer), and the hovered one leaves.
+    fn refresh_link_hover_entering(&mut self, held: bool, enters: bool) {
         if !self.tree.has_link_hover && self.pointer.link_hover.is_none() {
             return;
         }
@@ -440,6 +489,9 @@ impl RuntimeCore {
                 Some((i, k, id, handler, Some((x, y))))
             })
         };
+        let next = next.filter(|(i, k, id, _, _)| enters || self.pointer.link_hover.as_deref().is_some_and(|cur| {
+            cur.path == self.tree.nodes[*i].path && cur.link_index == *k && cur.link_id == *id
+        }));
 
         let same = match (&self.pointer.link_hover, &next) {
             (Some(cur), Some((i, k, id, _, _))) => {
@@ -488,8 +540,8 @@ impl RuntimeCore {
         }
     }
 
-    /// The pointer moved or pressed, or a hand scrolled: hover follows the pointer through the
-    /// layout moving now, until it settles.
+    /// The pointer moved or pressed, or an app's hand glide or keys scrolled: hover follows the
+    /// pointer through the layout moving now, until it settles.
     pub(in crate::runtime) fn release_hover_hold(&mut self) {
         let moving = !self.pointer.hover_hold.released() && self.layout_moving();
         self.pointer.release_hover_hold(|| moving);
@@ -772,6 +824,8 @@ impl RuntimeCore {
             held
         });
         let mut unseen: Option<Vec<bool>> = None;
+        // A hand's scroll holds entries only: what it carries off the pointer leaves on its curve.
+        let hand = held && self.hand_scrolling();
         for f in flips.drain(..) {
             if !f.changed {
                 if f.on { track_active_id(&mut active_tracks, f.id); }
@@ -779,7 +833,7 @@ impl RuntimeCore {
                 self.scene.animate(f.id, P_HOVER, f.on as u8 as f32, f.anim);
                 continue;
             }
-            if held && !f.now { continue; }
+            if held && !f.now && (f.on || !hand || !self.hand_carries(f.i)) { continue; }
             if f.on { track_active_id(&mut active_tracks, f.id); }
             let (prop, rest) = (f.kind.prop(), f.kind.rest());
             if paint_tracks::ready_from_rest(&mut self.scene, f.id, prop, rest, f.target) {
