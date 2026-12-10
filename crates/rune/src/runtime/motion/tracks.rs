@@ -1022,6 +1022,7 @@ impl RuntimeCore {
     /// it charges to motion that was already running (`frame::clock::split`).
     pub(in crate::runtime) fn step_scroll_by(&mut self, dt: f32, catch_up: bool) -> bool {
         let slack_dt = std::mem::take(&mut self.motion.slack_dt);
+        let now = self.clock;
         let scale = f64::from(self.env.scale * self.zoom());
         // Motion reduced mid-ease: a wheel's ease lands where it was going, at once.
         let land_wheels = !self.wheel_glides();
@@ -1032,6 +1033,11 @@ impl RuntimeCore {
             if self.tree.nodes[i].hidden || self.subtree_exiting(i) { continue; }
             let id = self.tree.nodes[i].id;
             let axes = self.tree.nodes[i].scroll_axes;
+            // A hand's ease or coast carries content under a still pointer as its deltas did:
+            // hover holds on until a moment after its last step (`ScrollState::hand`). A touch's
+            // pan and coast arm nothing: touch has no hover, so there is nothing to hold or wake.
+            let touch_owns = self.pointer.touch_scroll().is_some_and(|t| t.id() == id);
+            if !touch_owns && let Some(st) = self.scroll.scrolls.get_mut(&id) && st.hand_motion(now) { st.hand_moved(now); }
             if axes.x() { moving |= self.step_scroll_x(i, dt, catch_up); }
             // A horizontal viewport doesn't move vertically, even with content taller than it.
             let overflow = if axes.y() { self.scroll_overflow(i) } else { 0.0 };

@@ -597,6 +597,32 @@ impl ScrollState {
     /// An app's instant scroll landed less than `scroll_nudge::NUDGE_HOLD` ago: content moved
     /// under a still pointer, so hover waits as it does for a glide it stepped itself.
     pub(in crate::runtime) fn hold_at(&self, now: f64) -> bool { self.nudge.hold_at(now) }
+
+    /// A hand's scroll moved the offset less than `scroll_nudge::HAND_HOLD` ago.
+    pub(in crate::runtime) fn hand_at(&self, now: f64) -> bool { self.hand.hold_at(now) }
+
+    /// A hand's scroll moved the offset at `now` (a delta, or a frame of its ease or coast):
+    /// hover holds until `scroll_nudge::HAND_HOLD` after the last one.
+    pub(in crate::runtime) fn hand_moved(&mut self, now: f64) { let _ = self.hand.arm_for(now, scroll_nudge::HAND_HOLD); }
+
+    /// What steps the offset this frame is a hand's own motion, on either axis: a wheel's ease,
+    /// a fling's coast, or a snap settling one the hand just made. A snap a layout change or an
+    /// app's scroll asks for isn't the hand's, nor is a glide an app drives as a hand's
+    /// (`Tx::scroll_to_with_hand`): that one lets go of hover itself.
+    pub(in crate::runtime) fn hand_motion(&self, now: f64) -> bool {
+        let settles_hand = self.hand_at(now);
+        let y = match self.mode {
+            ScrollMode::Wheel { .. } => true,
+            ScrollMode::Momentum { v, .. } => v.abs() > 1.0,
+            ScrollMode::Glide { to: GlideTo::Snap(_), .. } => settles_hand,
+            ScrollMode::Glide { .. } | ScrollMode::Rest(_) | ScrollMode::Pinned(_) => false,
+        };
+        y || match self.x.motion {
+            XMotion::Wheel(_) | XMotion::Momentum(_) => true,
+            XMotion::Glide { snap: true, .. } => settles_hand,
+            _ => false,
+        }
+    }
 }
 
 /// Shifts viewport `id`'s anchor offset on `horizontal` (or vertical) by `delta` points while
@@ -655,14 +681,17 @@ impl requests::ScrollTables {
         hand_moved
     }
 
-    /// Steps the holds an app's instant scrolls armed, and returns the earliest due one still
-    /// pending: the frame that carries it resolves hover at the pointer. A held nudge asks for
-    /// no frame itself, so the frame's end wakes for that one, however often the app re-armed it.
+    /// Steps the holds an app's instant scrolls and a hand's scrolls armed, and returns the
+    /// earliest due one still pending: the frame that carries it resolves hover at the pointer.
+    /// A held nudge asks for no frame itself, so the frame's end wakes for that one, however
+    /// often the app or the hand re-armed it.
     pub(in crate::runtime) fn step_nudges(&mut self, now: f64) -> Option<f64> {
         let mut due: Option<f64> = None;
         for st in self.scrolls.values_mut() {
-            st.nudge.tick(now);
-            if let Some(at) = st.nudge.due() { due = Some(due.map_or(at, |d: f64| d.min(at))); }
+            for hold in [&mut st.nudge, &mut st.hand] {
+                hold.tick(now);
+                if let Some(at) = hold.due() { due = Some(due.map_or(at, |d: f64| d.min(at))); }
+            }
         }
         due
     }

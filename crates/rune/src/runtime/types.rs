@@ -449,6 +449,10 @@ pub(crate) struct ScrollState {
     /// for it to pass while the app steps its own glide frame by frame
     /// (`runtime/input/hover.rs`).
     pub(super) nudge: scroll_nudge::Nudge,
+    /// A hand's wheel, trackpad or fling moved the offset less than `scroll_nudge::HAND_HOLD`
+    /// ago, so content moved under a still pointer and hover waits for the scroll to settle
+    /// (`runtime/input/hover.rs`). Unlike `nudge`, it leaves the scroll's paint path alone.
+    pub(super) hand: scroll_nudge::Nudge,
     /// One-shot per-key disarm state for `El::stick_bottom_stop_at` (`runtime/scroll/stop.rs`).
     pub(super) stop: super::scroll::stop::StopState,
     /// Retained CSS Scroll Snap target and settle-report state (`runtime/scroll/snap.rs`).

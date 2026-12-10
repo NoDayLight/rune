@@ -687,7 +687,6 @@ impl RuntimeCore {
             self.tree.node_index.get(id).is_some_and(|&i| self.is_scroll_viewport(i, true))
         });
         let Some(id) = latched.or_else(|| self.scroll_at_axis_from(x, y, true, start)) else {
-            self.release_hover_hold();
             self.dismiss_help_on_scroll();
             return;
         };
@@ -695,8 +694,8 @@ impl RuntimeCore {
         let glides = notch && self.wheel_glides();
         let curve_cfg = self.scroll.wheel_curve();
         let scale = f64::from(self.env.scale * self.zoom());
+        let now = self.now_clock();
         let Some(st) = self.scroll.scrolls.get_mut(&id) else {
-            self.release_hover_hold();
             self.dismiss_help_on_scroll();
             return;
         };
@@ -708,17 +707,16 @@ impl RuntimeCore {
             let (base, delta, max) = (curve.target(), st.x.toward(f64::from(dx)), st.x.max);
             let raw_to = (base + delta).clamp(0.0, max);
             let to = self.tree.node_index.get(&id).copied().map_or(raw_to, |vi| self.snap_step_target(vi, true, base, raw_to, max, delta.signum(), delta != 0.0));
-            let Some(st) = self.scroll.scrolls.get_mut(&id) else { self.release_hover_hold(); self.dismiss_help_on_scroll(); return; };
+            let Some(st) = self.scroll.scrolls.get_mut(&id) else { self.dismiss_help_on_scroll(); return; };
             let moved = curve.retarget_with(to, scale, curve_cfg);
             if moved {
                 st.x.motion = XMotion::Wheel(curve);
                 st.moved();
+                st.hand_moved(now);
             } else if easing {
                 // Sent back to where it is: it stays put.
                 st.x.motion = XMotion::Rest;
             }
-            // Release hover hold after entering XMotion::Wheel so layout_moving() is true.
-            self.release_hover_hold();
             self.dismiss_help_on_scroll();
             if moved {
                 log_event!(self, "wheel-x-notch {dx:.1}");
@@ -733,9 +731,9 @@ impl RuntimeCore {
         let moved = st.x.offset != before;
         if moved {
             st.note_source(if momentum { crate::ScrollSource::Momentum } else { crate::ScrollSource::Direct });
+            st.hand_moved(now);
         }
         self.note_wheel_direct_snap(id, true, before, delta, phased);
-        self.release_hover_hold();
         self.dismiss_help_on_scroll();
         log_event!(self, "wheel-x {dx:.1}");
         if moved {
@@ -751,9 +749,10 @@ impl RuntimeCore {
             self.fling(x, y, vy);
             return;
         }
-        self.release_hover_hold();
         self.dismiss_help_on_scroll();
         let Some(id) = self.scroll_at_axis(x, y, true) else { return };
+        let now = self.now_clock();
+        if let Some(st) = self.scroll.scrolls.get_mut(&id) && vx != 0.0 { st.hand_moved(now); }
         if let Some(v) = self.scroll.scrolls.get(&id).map(|st| st.x.toward(f64::from(vx)) as f32) {
             if !self.start_snap_fling(id, true, v) && let Some(st) = self.scroll.scrolls.get_mut(&id) { st.x.motion = XMotion::Momentum(v); }
             log_event!(self, "fling-x {vx:.0}");

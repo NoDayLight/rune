@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::scroll_nudge::NUDGE_HOLD;
+use crate::runtime::scroll_nudge::{HAND_HOLD, NUDGE_HOLD};
 
 /// Forty 20-point rows in a 200-point viewport, each revealing an action on hover.
 fn view(_: &(), _: &mut Cx<()>) -> El {
@@ -55,17 +55,113 @@ fn moving_the_pointer_during_a_glide_hovers_again() {
     assert!(rows.iter().any(|&k| k != 5 && k + 2 >= under && k <= under), "the moved pointer hovers near row {under}: {rows:?}");
 }
 
+/// A wheel scroll under a still pointer lights nothing it brings under the pointer: the row the
+/// pointer went to lets go on its own exit curve as it's carried off, and hover resolves once at
+/// the pointer when the scroll has settled for `HAND_HOLD`, as a browser re-hovers once a
+/// scroll pauses.
 #[test]
-fn a_wheel_scroll_still_hovers_each_row_it_brings_under_the_pointer() {
+fn a_wheel_scroll_lights_nothing_it_brings_under_a_still_pointer_until_it_settles() {
+    let mut rt = hovering();
+    let r5 = rt.tree.nodes.iter().find(|n| n.named("r5")).unwrap().id;
+    let start = rt.clock;
+    rt.wheel(100.0, 110.0, -40.0);
+    rt.frame(1.0 / 120.0);
+    assert_eq!(rt.scroll.scrolls.values().next().unwrap().offset, 40.0);
+    assert_eq!(rt.scene.store().target(r5, P_HOVER), Some(0.0), "the row carried off the pointer lets go");
+    assert!(rt.scene.store().is_animating(r5, P_HOVER), "on its own exit curve, not at once");
+    let mut resolved = None;
+    for f in 0..60 {
+        let shown = shown(&rt);
+        if shown.contains(&"a7".to_string()) { resolved = Some(rt.clock - start); break; }
+        assert!(shown.iter().all(|k| k == "a5"), "frame {f}: no row the wheel brings under the pointer lights: {shown:?}");
+        rt.frame(1.0 / 120.0);
+    }
+    let held = resolved.expect("hover resolves at the pointer once the scroll settles");
+    assert!(held >= HAND_HOLD - 1e-6 && held <= HAND_HOLD + 2.0 / 120.0 + 1e-6, "it waits one hold past the last delta: {held}");
+    assert!(!rt.pointer.hover_hold().held() && !rt.pointer.hover_hold().released());
+}
+
+/// The hold ends on the clock: a wheel's jump too small to carry the row off the pointer sets
+/// nothing moving, so the frame draws nothing more until the wake the hand's hold armed brings
+/// the one frame that ends it.
+#[test]
+fn a_held_hand_scroll_wakes_for_the_frame_that_ends_it() {
+    let mut rt = Runtime::new(Heard::default(), heard_rows, (200.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.pointer_move(100.0, 110.0);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    // The hand's hold, not `HoverHold::held`: that one holds only a hover that would change.
+    let hand = |rt: &Runtime<Heard>| rt.scroll.scrolls.values().any(|s| s.hand_at(rt.clock));
+    let at = rt.clock;
+    rt.wheel(100.0, 110.0, -5.0);
+    rt.frame(1.0 / 120.0);
+    assert_eq!(rt.scroll.scrolls.values().next().unwrap().offset, 5.0);
+    assert!(hand(&rt), "the wheel holds hover");
+    assert!(!rt.animating, "the jump asks for no next frame");
+    let due = rt.wake_deadline().expect("the hold wakes a frame");
+    assert!((due - at - HAND_HOLD).abs() < 1e-6, "due one hold after the wheel: {due}, wheeled at {at}");
+    rt.frame(due - rt.clock);
+    assert!(!hand(&rt), "the wake's frame ends the hold");
+    assert_eq!(rt.state.changes, [(5, true)], "and r5, still under the pointer, stays hovered throughout");
+}
+
+/// A fling's coast carries rows as its deltas did: nothing lights until it has stopped and
+/// `HAND_HOLD` more has passed.
+#[test]
+fn a_fling_holds_entries_until_its_coast_is_done_and_a_moment_more() {
+    let mut rt = hovering();
+    rt.fling(100.0, 110.0, -1500.0);
+    let (mut last_move, mut offset, mut frames) = (rt.clock, 0.0, 0);
+    let resolved = loop {
+        rt.frame(1.0 / 120.0);
+        frames += 1;
+        assert!(frames < 600, "the fling settles");
+        let now = rt.scroll.scrolls.values().next().unwrap().offset;
+        if now != offset { (offset, last_move) = (now, rt.clock); }
+        let under = format!("a{}", ((offset as f32 + 110.0) / 20.0) as usize);
+        let shown = shown(&rt);
+        if shown == [under.clone()] && under != "a5" { break rt.clock; }
+        assert!(shown.iter().all(|k| k == "a5"), "frame {frames}: no row the coast brings under the pointer lights: {shown:?}");
+    };
+    assert!(frames > 10, "it coasted");
+    assert!(resolved - last_move >= HAND_HOLD - 1e-6, "hover waits a hold past the coast's last step: {}", resolved - last_move);
+}
+
+/// Each row hears its hover once: the row the pointer went to leaves as the wheel carries it off,
+/// and the row under the pointer enters once the scroll settles.
+#[test]
+fn a_wheel_scroll_runs_each_rows_hover_handler_once() {
+    let mut rt = Runtime::new(Heard::default(), heard_rows, (200.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.pointer_move(100.0, 110.0);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    for _ in 0..10 {
+        rt.wheel(100.0, 110.0, -10.0);
+        rt.frame(1.0 / 120.0);
+    }
+    assert_eq!(rt.state.changes, [(5, true), (5, false)], "carried off, the row leaves; nothing enters mid-scroll");
+    assert_eq!(rt.state.enters, [5]);
+    for _ in 0..30 { rt.frame(1.0 / 120.0); }
+    assert_eq!(rt.state.changes, [(5, true), (5, false), (10, true)], "once it settles, hover resolves once at the pointer");
+    assert_eq!(rt.state.enters, [5, 10]);
+}
+
+/// Moving the pointer ends the hold on that frame, and hover follows the pointer through the
+/// rest of the scroll as it did.
+#[test]
+fn moving_the_pointer_during_a_wheel_scroll_hovers_at_once() {
     let mut rt = hovering();
     rt.wheel(100.0, 110.0, -40.0);
-    // Hover retargets from the frame's drawn rows and paints on the next.
+    rt.frame(1.0 / 120.0);
+    assert!(shown(&rt).iter().all(|k| k == "a5"));
+    rt.pointer_move(100.0, 111.0);
     rt.frame(1.0 / 120.0);
     rt.frame(1.0 / 120.0);
-    let offset = rt.scroll.scrolls.values().next().unwrap().offset as f32;
-    assert!(offset > 0.0);
-    let under = format!("a{}", ((offset + 110.0) / 20.0) as usize);
-    assert!(shown(&rt).contains(&under), "{under}: {:?}", shown(&rt));
+    assert!(rt.clock < 1.0 / 120.0 * 4.0 + HAND_HOLD, "well inside the hold");
+    assert!(shown(&rt).contains(&"a7".to_string()), "the moved pointer hovers the row under it: {:?}", shown(&rt));
+    assert!(rt.pointer.hover_hold().released());
 }
 
 #[test]
@@ -147,13 +243,17 @@ fn gliding_pair() -> Runtime<bool> {
     panic!("the glides held hover");
 }
 
+/// A wheel over another viewport is a hand's scroll too: it lets no hover through, and the
+/// glide carrying the pointer's row keeps holding it whole.
 #[test]
-fn a_hand_scroll_anywhere_lets_go_of_the_hold() {
+fn a_hand_scroll_elsewhere_keeps_the_hold() {
     let mut rt = gliding_pair();
     rt.wheel(150.0, 110.0, -10.0);
     rt.frame(1.0 / 120.0);
     assert!(rt.scroll.scrolls.values().any(|s| s.glide().is_some()), "the viewport under the pointer still glides");
-    assert!(rt.pointer.hover_hold().released() && !rt.pointer.hover_hold().held(), "a wheel over the other viewport lets hover follow the pointer again");
+    assert!(rt.pointer.hover_hold().held() && !rt.pointer.hover_hold().released(), "the wheel keeps hover held");
+    let l5 = rt.tree.nodes.iter().find(|n| n.named("l5")).unwrap().id;
+    assert_eq!(rt.scene.store().target(l5, P_HOVER), Some(1.0), "the glide's row stays lit: no hand carries it");
 }
 
 #[test]
