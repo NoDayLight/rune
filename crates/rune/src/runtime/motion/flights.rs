@@ -5,6 +5,43 @@ pub(in crate::runtime) use super::launches::Launches;
 use super::launches::{Airborne, LaunchEffect, LaunchPhase, Launched};
 use super::*;
 
+/// A lifted `El::matched` flight's clip, in physical pixels: it starts in the one its element
+/// was seen in where it left and closes on its destination's as it lands, so its first frame
+/// shows what was seen and its last is how it will rest. A flight that stays inside one clip
+/// keeps it.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::runtime) struct FlightClip {
+    pub(in crate::runtime) id: NodeId,
+    /// The clip it was seen in where it left, within the window.
+    from: [f32; 4],
+    /// The window, which bounds both ends: an unclipped end closes from the window's edges
+    /// rather than from infinity.
+    window: [f32; 4],
+    /// The clip it drew in on its last frame, where a flight from it starts.
+    pub(in crate::runtime) drawn: [f32; 4],
+}
+
+impl FlightClip {
+    fn new(id: NodeId, from: [f32; 4], window: [f32; 4]) -> Self {
+        let from = within(from, window);
+        Self { id, from, window, drawn: from }
+    }
+
+    /// Its clip with `travel` of the way flown on each axis (0 where it left, 1 landed): each
+    /// edge moves from the source's toward `dest`, the destination's this frame, at the pace its
+    /// axis travels. A spring's overshoot doesn't take it past the destination's.
+    pub(in crate::runtime) fn blend(&mut self, dest: [f32; 4], travel: [f32; 2]) -> [f32; 4] {
+        let to = within(dest, self.window);
+        self.drawn = std::array::from_fn(|e| {
+            let t = travel[e % 2].clamp(0.0, 1.0);
+            self.from[e] + (to[e] - self.from[e]) * t
+        });
+        self.drawn
+    }
+}
+
+fn within(c: [f32; 4], w: [f32; 4]) -> [f32; 4] { [c[0].max(w[0]), c[1].max(w[1]), c[2].min(w[2]), c[3].min(w[3])] }
+
 impl tracks::MotionState {
     /// Starts the text flights and launches handlers asked for this frame.
     #[allow(clippy::too_many_arguments)]
@@ -70,6 +107,7 @@ impl tracks::MotionState {
     /// Lands flight `id` at its layout, as if it had landed: it rides its parent from here.
     pub(in crate::runtime) fn land_flight(&mut self, scene: &mut Scene, id: NodeId, tracing: bool) {
         self.flying.retain(|f| f.0 != id);
+        self.flight_clips.retain(|c| c.id != id);
         self.launches.keep(&self.flying, tracing);
         scene.land_path(id);
     }
@@ -91,6 +129,7 @@ impl tracks::MotionState {
         instant: bool,
         reduced_motion: bool,
         root_dy: f32,
+        window: [f32; 4],
     ) {
         let mut by_id: HashMap<Rc<str>, (usize, bool)> = HashMap::with_capacity_and_hasher(arrivals.len(), Default::default());
         for (key, i, arriving) in arrivals {
@@ -121,6 +160,12 @@ impl tracks::MotionState {
                 .and_then(|k| paint.inh_scratch.get(k))
                 .copied();
             let row = built.get(&from).and_then(|&k| paint.row_dy.get(k)).copied().unwrap_or(0.0);
+            // The clip `from` was seen in: the one it flew in, if it was flying, else its parent's.
+            let from_clip = self.flight_clips.iter().find(|c| c.id == from).map(|c| c.drawn).unwrap_or_else(|| {
+                if self.launches.flying(from) { return crate::render::NO_CLIP; }
+                let parent = tree.nodes[from_i].parent().and_then(|p| built.get(&tree.nodes[p].id).copied());
+                crate::runtime::turn::screen_clip_of(parent, &paint.inh_scratch, &paint.turn_scratch)
+            });
             let flight_anim: Anim = nodes[i]
                 .matched_motion
                 .as_deref()
@@ -212,6 +257,10 @@ impl tracks::MotionState {
             self.flying.retain(|f| f.0 != to);
             self.flying.push((to, nodes[i].local));
             self.launches.unclip(to, tx.cold().is_some_and(|cold| cold.unclipped_flights) && !nodes[i].vis.flight_in_place);
+            self.flight_clips.retain(|c| c.id != to);
+            if !nodes[i].vis.flight_in_place && !self.launches.flying(to) {
+                self.flight_clips.push(FlightClip::new(to, from_clip, window));
+            }
         }
     }
 
