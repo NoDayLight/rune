@@ -33,6 +33,17 @@ impl capture::PointerState {
         if self.hover_hold.hold != before { self.hover_dirty = true; }
     }
 
+    /// A hand's scroll stepped again: a hold the pointer let go of mid-scroll may hold again, as
+    /// browsers re-hover on a real pointer move and suppress hover again on the scroll's next
+    /// step. What the move hovered leaves as the scroll carries it off; nothing new enters.
+    #[inline]
+    pub(in crate::runtime) fn rearm_hover_hold(&mut self) {
+        if self.hover_hold.released() {
+            self.hover_hold.settled();
+            self.hover_dirty = true;
+        }
+    }
+
     /// Removes a pruned node from hover tracking; returns true if its leave must still be queued.
     pub(super) fn prune_hover(&mut self, n: &Node) -> bool {
         let inside = self.hover_within.iter().position(|p| *p == n.path).map(|at| self.hover_within.remove(at)).is_some();
@@ -187,6 +198,18 @@ impl RuntimeCore {
     fn hand_carries(&self, i: usize) -> bool {
         std::iter::successors(self.tree.nodes[i].parent(), |&k| self.tree.nodes[k].parent())
             .any(|k| self.scroll.scrolls.get(&self.tree.nodes[k].id).is_some_and(|s| s.hand_at(self.clock)))
+    }
+
+    /// Under a hand's hold, flip `f` turns its element off because the scroll carried it (or
+    /// the group that lights it) off the pointer, so it leaves now. One that turns off only
+    /// because a `hover_alone` child the scroll brought under the pointer shadows it waits with
+    /// that child's entry, so the row the pointer rests on doesn't go dark mid-scroll.
+    fn carried_off(&self, f: &Flip, top: Option<usize>) -> bool {
+        let lit_by = match f.kind {
+            FlipKind::Hover | FlipKind::HoverScale => f.i,
+            FlipKind::GroupLit | FlipKind::GroupScale => self.group_above(f.i).unwrap_or(f.i),
+        };
+        self.hand_carries(f.i) && !self.pointer_hovers(lit_by, top)
     }
 
     /// The held element at `path`, unless a hand's scroll carried it off the pointer (`top`).
@@ -836,6 +859,7 @@ impl RuntimeCore {
         let mut unseen: Option<Vec<bool>> = None;
         // A hand's scroll holds entries only: what it carries off the pointer leaves on its curve.
         let hand = held && self.hand_scrolling();
+        let hand_top = if hand { top_cached.unwrap_or_else(|| self.pos_top()) } else { None };
         for f in flips.drain(..) {
             if !f.changed {
                 if f.on { track_active_id(&mut active_tracks, f.id); }
@@ -843,7 +867,7 @@ impl RuntimeCore {
                 self.scene.animate(f.id, P_HOVER, f.on as u8 as f32, f.anim);
                 continue;
             }
-            if held && !f.now && (f.on || !hand || !self.hand_carries(f.i)) { continue; }
+            if held && !f.now && (f.on || !hand || !self.carried_off(&f, hand_top)) { continue; }
             if f.on { track_active_id(&mut active_tracks, f.id); }
             let (prop, rest) = (f.kind.prop(), f.kind.rest());
             if paint_tracks::ready_from_rest(&mut self.scene, f.id, prop, rest, f.target) {

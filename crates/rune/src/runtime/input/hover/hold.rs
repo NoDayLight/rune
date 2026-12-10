@@ -44,7 +44,8 @@ pub(super) enum Hold {
     /// The last pass held hover: moving layout carried an element whose hover would change.
     Held,
     /// The pointer moved or pressed while layout moved (or an app's hand glide or keys
-    /// scrolled): hover follows the pointer until the motion settles.
+    /// scrolled): hover follows the pointer until the motion settles, or until a hand's next
+    /// scroll step holds it again.
     Released,
 }
 
