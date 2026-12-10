@@ -143,7 +143,6 @@ fn dyadic_shadow_offsets_are_unchanged_and_hash_relative_is_position_invariant()
             radii: [4.0 * scale; 4],
             shape: [4.0 * scale; 4],
             k_px: scale,
-            scale,
             opacity: 1.0,
             srgb: true,
             clip: crate::render::NO_CLIP,
@@ -169,7 +168,6 @@ fn dyadic_shadow_offsets_are_unchanged_and_hash_relative_is_position_invariant()
             radii: [4.0 * s; 4],
             shape: [4.0 * s; 4],
             k_px: s,
-            scale: s,
             opacity: 1.0,
             srgb: true,
             clip: crate::render::NO_CLIP,
@@ -207,4 +205,33 @@ fn hairline_and_shape_siblings_match_fresh_byte_for_byte_across_non_dyadic_scale
         let rt = check_scroll(0.0, view, (400.0, 700.0), scale, 0.0, scroll_y, &format!("hairline/shape scale={scale}"));
         assert!(rt.paint.keep.last_kept >= 3, "scale={scale}: hairline and shape subtrees should shift-copy");
     }
+}
+
+#[test]
+fn a_scaled_shadow_blurs_at_its_scale_as_its_offset_and_spread_do() {
+    // CSS scales a box-shadow's blur with the transform as it does the offset and spread; a
+    // shadow that kept its blur in window points spread past its scaled box as a zoomed-out
+    // canvas shrank, and drew sharper than it was made as one zoomed in.
+    let view = |_: &f32, _: &mut Cx<f32>| {
+        let outer = Shadow { x: 0.0, y: 8.0, blur: 40.0, spread: 4.0, color: Color::BLACK, inset: false };
+        let inner = Shadow { inset: true, ..outer };
+        el().size(400.0, 400.0)
+            .child(el().key("plain").absolute(20.0, 20.0).size(100.0, 100.0).box_shadow(outer).box_shadow(inner))
+            .child(el().key("zoomed").absolute(200.0, 20.0).size(100.0, 100.0).scale(0.25).child(el().size(100.0, 100.0).box_shadow(outer).box_shadow(inner)))
+    };
+    let mut rt = Runtime::new(0.0f32, view, (400.0, 400.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    let half_blur = |kind: f32| {
+        let mut b: Vec<(f32, f32)> = rt.instances.iter().filter(|q| q.params[1] == kind).map(|q| (q.rect[2], q.params[2])).collect();
+        b.sort_by(|a, b| a.0.total_cmp(&b.0));
+        b
+    };
+    let shadows = half_blur(KIND_SHADOW);
+    assert_eq!(shadows.len(), 2, "one outer shadow each: {shadows:?}");
+    // Widths: (100 + 2 × 4) × 2 px, and a quarter of that.
+    assert_eq!(shadows[1], (216.0, 40.0), "unscaled: blur 40 pt at 2× is a 40 px half-blur");
+    assert_eq!(shadows[0], (54.0, 10.0), "at a quarter scale the half-blur is a quarter too");
+    let insets = half_blur(KIND_INSET);
+    assert_eq!(insets.len(), 2, "one inset shadow each: {insets:?}");
+    assert_eq!((insets[0].1, insets[1].1), (10.0, 40.0), "an inset shadow's blur follows the scale as well");
 }
