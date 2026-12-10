@@ -344,6 +344,10 @@ impl timer_wake::FrameState {
                     let cold = &mut *node.cold;
                     let rare = &mut *cold.rare;
                     let seen = &mut rare.live_text_seen;
+                    // A commit builds every node unread, and flatten seeds a reflowing label with
+                    // its source's text, so its first read after a build is a re-attach rather
+                    // than a `set_instant`: it has nothing of its own to land.
+                    let attached = seen.is_some();
                     if let Some((live_text, instant)) = live.read_mode(seen) {
                         if spec.source_text() != &*live_text {
                             if !spec.cold.live_reflow && rare.live_placeholder.is_none() {
@@ -422,7 +426,10 @@ impl timer_wake::FrameState {
                                 rare.tabular_layout = None;
                                 layout_text_in_place = true;
                             }
-                        } else if can_reflow && instant && scene.store().running() {
+                        } else if can_reflow && instant && attached && scene.store().running() {
+                            // Only a `set_instant` the label already showed snaps its chain. On a
+                            // re-attach the springs running are the commit's own (a bar growing
+                            // around the label), and landing them would cut the rebuild's motion.
                             self.live_text_reflows.push(super::super::commit::live_size::LiveTextReflow {
                                 id: node.id,
                                 instant: true,
