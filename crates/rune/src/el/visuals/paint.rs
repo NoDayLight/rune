@@ -213,7 +213,10 @@ impl El {
     /// `s.blur` follows CSS (`blur = 2σ`, twice `CALayer.shadowRadius`). The first four
     /// shadows spring: a change to one's offset, blur or spread moves on the element's layout
     /// spring and its colour on the colour spring, so a pressed card's shadow tightens as it
-    /// sinks. Under Reduce Motion, and in an instant transaction, the geometry lands at once.
+    /// sinks. One added to an element that is already showing fades in from no alpha where it
+    /// lies, and one removed fades out where it was, as CSS transitions a longer or shorter
+    /// shadow list. Under Reduce Motion, and in an instant transaction, the geometry lands at
+    /// once; an instant transaction lands an added or removed shadow too.
     /// Translucent fills leave the interior clear; unfilled boxes keep the full rect for glows
     /// unless [`Self::shadow_outside`] is set.
     pub fn box_shadow(mut self, s: Shadow) -> Self {
