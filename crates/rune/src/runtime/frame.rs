@@ -264,6 +264,7 @@ impl RuntimeCore {
         let view_commits0 = self.commit.view_commits();
         let shaped0 = self.text.shaped;
         self.settled = false;
+        self.landed.clear();
         self.motion.clear_landing_holds();
         // `RUNE_LOOP_CHECK=1`: the frame that runs instead of a checked step samples at its clock
         // and animation time so the two compare one instant.

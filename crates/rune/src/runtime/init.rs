@@ -20,6 +20,7 @@ impl RuntimeCore {
             track_marks: false,
             animating: false,
             settled: false,
+            landed: Default::default(),
             transparent: false,
             instances: Vec::new(),
             marks: Vec::new(),

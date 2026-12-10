@@ -104,7 +104,8 @@ impl RuntimeCore {
         if unmount.len() > 1 {
             unmount.sort_unstable_by_key(|&(i, _)| i);
         }
-        for (_, id) in unmount {
+        for (i, id) in unmount {
+            self.note_gone_subtree(i);
             self.scene.unmount(id);
         }
     }
@@ -158,7 +159,10 @@ impl RuntimeCore {
         }
         if !land.is_empty() {
             self.paint.fast.last_build_landed_entrance = true;
-            for id in land { self.scene.enter_now(id); }
+            for id in land {
+                self.note_landed_entrance(id);
+                self.scene.enter_now(id);
+            }
         }
     }
 
