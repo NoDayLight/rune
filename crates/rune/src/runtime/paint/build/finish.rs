@@ -157,6 +157,7 @@ impl RuntimeCore {
         self.paint.inh_cold.clear();
         self.paint.turn_scratch.clear();
         self.paint.unturned_drawn.clear();
+        self.paint.flight_rests.clear();
         self.paint.self_origin_delta.clear();
         self.paint.offset_snap_now.clear();
         self.paint.inh_scratch.resize(n_nodes, Inh::default());

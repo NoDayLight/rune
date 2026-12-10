@@ -86,6 +86,9 @@ pub(crate) struct PaintState {
     /// For nodes inside a turned layer: `(unturned_rect_pt, unturned_clip_px)`. Empty unless a
     /// node turns.
     pub(in crate::runtime) unturned_drawn: Vec<([f32; 4], [f32; 4])>,
+    /// Where each lifted flight drawn in the last build lands on screen, as edges in points:
+    /// hover tells a flight that brings an element to the pointer from one that carries it past.
+    pub(in crate::runtime) flight_rests: Vec<(NodeId, [f32; 4])>,
     /// Per-node `(rest_origin, live_minus_rest)` in points inside `paint_contained_self` subtrees.
     /// Empty unless a `paint_contained_self` node is painted this frame.
     pub(in crate::runtime) self_origin_delta: Vec<([f32; 2], [f32; 2])>,
@@ -236,6 +239,7 @@ impl PaintState {
             keep: Default::default(),
             turn_scratch: Vec::new(),
             unturned_drawn: Vec::new(),
+            flight_rests: Vec::new(),
             self_origin_delta: Vec::new(),
             offset_snap_now: Vec::new(),
             row_lifts: Vec::new(),
@@ -323,6 +327,7 @@ impl PaintState {
         self.seen = Vec::new();
         self.turn_scratch = Vec::new();
         self.unturned_drawn = Vec::new();
+        self.flight_rests = Vec::new();
         self.self_origin_delta = Vec::new();
         self.offset_snap_now = Vec::new();
         self.row_lifts = Vec::new();

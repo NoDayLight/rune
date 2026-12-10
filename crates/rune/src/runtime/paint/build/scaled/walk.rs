@@ -302,7 +302,7 @@ impl RuntimeCore {
             }
             raw_edges = pose::apply_size_frac(raw_edges, n.vis.origin, size_frac);
             let mut rect_pt = if let Some(dest) = flight_dest {
-                pose::flight_frame(&self.scene, n, &p, own_sc, row_h, dest)
+                pose::flight_frame(&self.scene, n, &p, own_sc, row_h, dest, &mut self.paint.flight_rests)
             } else if (sc - 1.0).abs() > 1e-5 || anchor != anchor_to {
                 [
                     anchor_to[0] + (raw_edges[0] - anchor[0]) * sc,
