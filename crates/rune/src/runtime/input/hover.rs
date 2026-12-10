@@ -526,7 +526,8 @@ impl RuntimeCore {
         let mut child = None;
         while let Some(k) = at {
             let id = self.tree.nodes[k].id;
-            if self.frame_carries(k, child) || store.is_animating(id, prop::OFFSET) || store.is_animating(id, prop::TRAVEL)
+            let moves = self.frame_carries(k, child) || store.is_animating(id, prop::OFFSET) || store.is_animating(id, prop::TRAVEL);
+            if (moves && !self.flies_to_pointer(k))
                 || (!self.motion.stacks.is_empty() && self.motion.stacks.get(&id).is_some_and(|s| s.moving))
                 || (!self.motion.grows.is_empty() && self.motion.grows.get(&id).is_some_and(|g| g.moving()))
                 || (!self.scroll.scrolls.is_empty() && self.scroll.scrolls.get(&id).is_some_and(|s| scroll_carries(s, self.clock)))
@@ -537,6 +538,20 @@ impl RuntimeCore {
             at = self.tree.nodes[k].parent();
         }
         false
+    }
+
+    /// Flight `k` brings its element to the pointer rather than past it: the pointer is inside
+    /// where it draws now and where it lands (`PaintState::flight_rests`). A matched element that
+    /// takes off from under the pointer and lands under it, as a picture closing into the tile
+    /// the pointer rests on, holds the pointer on every frame of its straight path, so hover
+    /// follows it in flight and the growth it lands with is its own.
+    fn flies_to_pointer(&self, k: usize) -> bool {
+        if self.motion.flying.is_empty() || self.pointer.left() { return false; }
+        let (Some((x, y)), id) = (self.pointer.pos, self.tree.nodes[k].id) else { return false };
+        let inside = |e: [f32; 4]| x >= e[0] && x < e[2] && y >= e[1] && y < e[3];
+        self.motion.flying.iter().any(|f| f.0 == id)
+            && self.paint.drawn.get(k).is_some_and(|&[dx, dy, w, h]| inside([dx, dy, dx + w, dy + h]))
+            && self.paint.flight_rests.iter().any(|&(f, e)| f == id && inside(e))
     }
 
     /// Any layout moving at all: the running stacks, growths, glides, flights and spring tracks.
