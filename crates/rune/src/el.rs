@@ -28,6 +28,7 @@ pub fn effect(mark: u32) -> El {
 }
 mod element_info;
 mod enter_delay;
+mod exit_delay;
 mod focus;
 pub(crate) mod grid;
 mod growth;

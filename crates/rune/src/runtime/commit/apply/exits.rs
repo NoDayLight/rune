@@ -290,7 +290,9 @@ fn plan_hold_layout_collapses(
         }
         let holds = if is_exiting {
             old.collapsing()
-        } else if node_instant || tx.unprompted {
+        } else if node_instant || tx.unprompted || old.vis.exit_delay > 0.0 {
+            // A delayed exit pops: siblings close up at once, and a slot collapsing under a
+            // still-whole element would squash it before it leaves.
             false
         } else {
             let tr = nodes[parent_idx]
@@ -575,7 +577,8 @@ pub(super) fn retire_removed_nodes(
                         scene.set_transition_opacity_motion(old.id, enter, exit);
                     }
                 }
-                scene.remove(old.id);
+                // A removed element waits out `El::exit_delay` from its last build.
+                scene.remove_delayed(old.id, old.vis.exit_delay);
                 if let Some(plan) = collapses.get(&oi).copied() && scene.contains(old.id) {
                     if plan.retarget {
                         scene.set_frame(old.id, plan.scene, plan.anim);

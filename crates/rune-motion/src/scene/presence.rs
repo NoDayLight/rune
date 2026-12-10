@@ -335,6 +335,15 @@ impl Scene {
     /// The app removed a keyed node. It stays drawn, plays its removal effect on the exit curve,
     /// and is reported in `exited` only once its presence has settled at 0 (opacity 0).
     pub fn remove(&mut self, id: NodeId) {
+        self.remove_delayed(id, 0.0);
+    }
+
+    /// [`remove`](Self::remove), with the exit held `delay` seconds of its own clock: the node
+    /// stays whole at full presence, then plays its removal effect on the exit curve. It is
+    /// exiting from the start, so [`insert`](Self::insert) revives it and the exit it hadn't
+    /// started never runs. A node still entering ignores the delay and leaves from where it is,
+    /// as it does without one: holding a half-played entrance would only freeze it.
+    pub fn remove_delayed(&mut self, id: NodeId, delay: f32) {
         let Some(i) = self.slot(id) else { return };
         if self.nodes[i].presence.exiting() {
             return;
@@ -343,15 +352,19 @@ impl Scene {
         let p = self.presence_now(i);
         let p_fx = self.presence_opacity_now(i, p);
         let rem = self.nodes[i].transition.removal.kit_rules(true);
+        let extra_delay = if delay.is_finite() && !self.nodes[i].presence.entering() { delay.max(0.0) } else { 0.0 };
         let mut exit = self.exit_anim(i);
         exit.preserve_reduced_easing = false;
+        let base_delay = if exit.delay.is_finite() { exit.delay.max(0.0) } else { 0.0 };
         let fx_exit = self
             .exit_opacity_anim(i)
             .or_else(|| self.presence_opacity_track(i).map(|_| exit))
             .map(|mut a| {
                 a.preserve_reduced_easing = false;
+                a.delay = if a.delay.is_finite() { a.delay.max(0.0) } else { 0.0 } + extra_delay;
                 a
             });
+        exit.delay = base_delay + extra_delay;
         let acts = self.nodes[i].phase_step(&mut self.exiting, PhaseEvent::Exit { p, p_fx, rem, exit, fx_exit });
         self.apply(i, acts);
     }
