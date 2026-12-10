@@ -267,7 +267,8 @@ pub(in crate::runtime) fn commit_paint<T: rune_motion::Animatable + PartialEq>(
 
 /// Commits the paint a node keeps cold (shadows, gradients), and returns the shadows the view
 /// dropped that are still fading out: the caller appends them to the node's own, so they keep
-/// drawing until they show nothing.
+/// drawing until they show nothing, and notes them in `TreeState::shadow_fades`, so they go
+/// once their fade lands.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub(in crate::runtime) fn commit_cold_paint(
@@ -302,7 +303,9 @@ pub(in crate::runtime) fn commit_cold_paint(
     let mut fading = Vec::new();
     if let Some(prev) = prev && vis.shadows.len() < prev_shadows {
         // The ones the view dropped fade out where they were: while any still shows, the node
-        // keeps them, resting at no alpha, and a later commit drops them once they show nothing.
+        // keeps them, resting at no alpha, until their fade lands (`props::land_shadow_fades`).
+        // One still fading when the view commits again (resting at no alpha, its track still
+        // running) carries on from where it is.
         let gone = &prev.shadows[vis.shadows.len()..prev_shadows];
         let shows = |k: usize, sh: &crate::el::Shadow| sh.color.a > 0.0 || scene.store().is_animating(id, P_SHADOWS[k]);
         if !instant && gone.iter().enumerate().any(|(j, sh)| shows(vis.shadows.len() + j, sh)) {

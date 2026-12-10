@@ -310,3 +310,68 @@ fn an_instant_commit_lands_a_shadow_added_or_removed() {
     assert_eq!(shadow_quads(&rt), 0, "removed, it's gone at once");
     assert!(card(&rt).vis.shadows.is_empty());
 }
+
+/// A removed shadow that has faded out leaves the node's list on the frame its fade lands, with
+/// no commit to visit the node, and asks for no frame or wake to do it.
+#[test]
+fn a_faded_out_shadow_leaves_the_node_when_its_fade_lands() {
+    let mut rt = lit(true);
+    rt.update(|s, _| s.on = false);
+    let mut n = 0;
+    while n < 240 && rt.frame(1.0 / 120.0) { n += 1; }
+    assert!(n < 240, "the fade lands");
+    let id = card(&rt).id;
+    assert!(card(&rt).vis.shadows.is_empty(), "gone from the card once it shows nothing: {:?}", card(&rt).vis.shadows);
+    assert!(!rt.scene.store().has(id, P_SHADOWS[0]) && !rt.scene.store().has(id, P_SHADOW_GEO[0]), "with its tracks");
+    assert!(rt.core().tree.shadow_fades.is_empty());
+    assert!(!rt.frame(1.0 / 120.0) && rt.wake_deadline().is_none(), "and nothing wakes for it");
+}
+
+/// A commit mid-fade (the leaving shadow resting at no alpha, its track still running) carries
+/// the fade on from where it is, and the shadow still leaves once it lands.
+#[test]
+fn a_commit_mid_fade_carries_the_fade_on_and_the_shadow_still_leaves() {
+    let mut rt = lit(true);
+    rt.update(|s, _| s.on = false);
+    for _ in 0..3 { rt.frame(1.0 / 120.0); }
+    let before = drawn_shadow(&rt, 0).expect("still fading").color.a;
+    assert!(before > 0.0 && before < SHADOW_INK.a);
+    rt.update(|s, _| s.on = false);
+    rt.frame(1.0 / 120.0);
+    let after = drawn_shadow(&rt, 0).expect("still fading after the commit").color.a;
+    assert!(after > 0.0 && after <= before, "the fade carries on, neither landing nor restarting: {before} -> {after}");
+    let mut n = 0;
+    while n < 240 && rt.frame(1.0 / 120.0) { n += 1; }
+    assert!(card(&rt).vis.shadows.is_empty(), "gone once it lands");
+}
+
+#[derive(Default)]
+struct Kept { on: bool, tick: u32 }
+
+/// The card sits in a memo keyed by whether it is lit, so commits that change only `tick`
+/// reuse it as it was.
+fn kept_view(s: &Kept, _: &mut Cx<Kept>) -> El {
+    let on = s.on;
+    let card = crate::memo("card-memo", on, move || {
+        let card = el().key("card").size(80.0, 40.0).fill(Color::WHITE);
+        if on { card.box_shadow(crate::el::Shadow { x: 3.0, y: 4.0, blur: 10.0, spread: 0.0, color: SHADOW_INK, inset: false }) } else { card }
+    });
+    col().w_full().h_full().padding(20.0).child(text(format!("{}", s.tick))).child(card)
+}
+
+/// A card inside a memo that keeps being reused still lets go of its faded-out shadow: no
+/// commit has to rebuild it.
+#[test]
+fn a_reused_memos_faded_out_shadow_still_leaves() {
+    let mut rt = Runtime::new(Kept { on: true, tick: 0 }, kept_view, (200.0, 120.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    for _ in 0..120 { rt.frame(1.0 / 120.0); }
+    rt.update(|s, _| s.on = false);
+    for k in 0..120 {
+        rt.frame(1.0 / 120.0);
+        if k % 4 == 0 { rt.update(|s, _| s.tick += 1); }
+    }
+    for _ in 0..60 { rt.frame(1.0 / 120.0); }
+    let card = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("card")).unwrap();
+    assert!(card.vis.shadows.is_empty(), "the reused card has no shadow left: {:?}", card.vis.shadows);
+}

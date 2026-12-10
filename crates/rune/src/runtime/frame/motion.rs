@@ -140,6 +140,9 @@ impl RuntimeCore {
             }
         }
         land_group_fades(&mut self.scene, &mut self.tree.nodes, &self.tree.node_index);
+        let shadows_landed = land_shadow_fades(&mut self.scene, &mut self.tree.nodes, &self.tree.node_index, &mut self.tree.shadow_fades);
+        // Their nodes changed outside a commit: paint draws them again rather than keeping them.
+        if !shadows_landed.is_empty() { self.paint.record_moved(shadows_landed.iter().copied()); }
         let completions_queued = self.drain_motion_completions();
         animating |= completions_queued;
         let mut gate_flipped = self.motion.release_settled_gates(&self.scene);
@@ -203,7 +206,7 @@ impl RuntimeCore {
         }
         let motion_clean = manual == 0.0 && !out_animating && !exited && !completions_queued && !gate_flipped && !pruned
             && waits.is_none() && !growth_anim && !scroll_anim && !snap_anim && !snap_moved && hold_wake.is_none()
-            && !reveals && !told_scroll && !filled_text;
+            && !reveals && !told_scroll && !filled_text && shadows_landed.is_empty();
         if self.try_skip_idle_build(motion_clean) {
             return false;
         }

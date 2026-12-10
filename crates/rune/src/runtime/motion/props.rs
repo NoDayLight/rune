@@ -170,6 +170,28 @@ pub(in crate::runtime) fn land_group_fades(scene: &mut Scene, nodes: &mut [Node]
     }
 }
 
+/// Drops the shadows each node's view dropped (`commit_cold_paint` keeps them while they fade
+/// out) once their fade to no alpha has landed, with their tracks. No commit has to visit the
+/// node, which a memo it sits in may never rebuild, and nothing wakes for it: it runs on the
+/// frame the fade lands. Returns the nodes it changed, for paint to draw again.
+pub(in crate::runtime) fn land_shadow_fades(scene: &mut Scene, nodes: &mut [Node], node_index: &NodeIndex, fades: &mut Vec<(NodeId, usize)>) -> Vec<NodeId> {
+    let mut landed = Vec::new();
+    if fades.is_empty() { return landed; }
+    fades.retain(|&(id, own)| {
+        let Some(&i) = node_index.get(&id) else { return false };
+        let len = nodes[i].vis.shadows.len().min(P_SHADOWS.len());
+        if (own..len).any(|k| scene.store().is_animating(id, P_SHADOWS[k])) { return true; }
+        if own < nodes[i].vis.shadows.len() { nodes[i].vis.cold_mut().shadows.truncate(own); }
+        for k in own..len {
+            scene.store_mut().remove(id, P_SHADOWS[k]);
+            scene.store_mut().remove(id, P_SHADOW_GEO[k]);
+        }
+        landed.push(id);
+        false
+    });
+    landed
+}
+
 /// The opacity factor `El::group_opacity` gives node `n` under a hover group at `group`.
 /// A dropped one fading to full shows at full under the hover.
 #[inline]

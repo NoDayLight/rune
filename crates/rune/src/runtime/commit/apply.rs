@@ -646,7 +646,13 @@ impl RuntimeCore {
             }
             if !vis.cold.is_empty() || prev_cold {
                 let fading = paint_tracks::commit_cold_paint(&mut self.scene, &self.tree.nodes, id, vis, old, live_colors, spring_c, spring_l, instant);
-                if !fading.is_empty() { nodes[i].vis.cold_mut().shadows.extend(fading); }
+                // A memo's moved node keeps the shadows it was drawing, still fading or not.
+                let moved = old.is_some_and(|o| self.tree.nodes[o].is_moved_stub());
+                if !moved && !self.tree.shadow_fades.is_empty() { self.tree.shadow_fades.retain(|&(f, _)| f != id); }
+                if !fading.is_empty() {
+                    self.tree.shadow_fades.push((id, nodes[i].vis.shadows.len()));
+                    nodes[i].vis.cold_mut().shadows.extend(fading);
+                }
             }
 
             // Streaming word reveal.
