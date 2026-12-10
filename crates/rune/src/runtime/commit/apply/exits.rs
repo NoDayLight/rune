@@ -504,20 +504,20 @@ pub(super) fn retire_removed_nodes(
     scratch.old_ids.extend(old_nodes.iter().map(|n| n.id));
     // A leaving node keeps its place among its siblings: before the first one after it that is
     // still in the tree. Walking the old tree backwards, `next_live[parent]` is that sibling; a
-    // node that was already leaving sits at the end and keeps the slot it had, if still there.
+    // node that was already leaving sits at the end and keeps the slot it had. Every node that
+    // leaves notes its slot, so one bound for a sibling that leaves now can follow that
+    // sibling's own once the drain below shows which of them stay to play an exit.
     let kept = std::mem::take(exit_slots);
     let stays = |id: NodeId| node_index.get(&id).is_some_and(|&i| i < present_len);
     scratch.next_live.clear();
     scratch.next_live.resize(old_nodes.len() + 1, None);
-    scratch.exit_before.clear();
-    scratch.exit_before.resize(old_nodes.len(), None);
     // A moved stub (a subtree memo carried over) keeps its id and parent: it is a sibling that stays.
-    for (oi, n) in old_nodes.iter().enumerate().rev() {
+    for n in old_nodes.iter().rev() {
         let p = n.parent().map_or(0, |p| p + 1);
         if stays(n.id) {
             scratch.next_live[p] = Some(n.id);
-        } else {
-            scratch.exit_before[oi] = scratch.next_live[p].or_else(|| kept.get(&n.id).copied().filter(|&s| stays(s)));
+        } else if let Some(s) = scratch.next_live[p].or_else(|| kept.get(&n.id).copied()) {
+            exit_slots.insert(n.id, s);
         }
     }
     let old_ids = &scratch.old_ids;
@@ -664,10 +664,27 @@ pub(super) fn retire_removed_nodes(
             old.local = collapsed_local;
             old.set_collapsing(true);
         }
-        if let Some(before) = scratch.exit_before[oi] { exit_slots.insert(old.id, before); }
         node_index.insert(old.id, nodes.len());
         nodes.push(old);
     }
+    settle_exit_slots(exit_slots, node_index, &mut scratch.exit_chain);
+}
+
+/// Points each leaving node still in the tree at a sibling that is too: a slot that has left
+/// the tree (with no exit to play, or with its exit over) hands on its own, so two leaving
+/// neighbours keep their order and the one after them. Entries of nodes gone are dropped.
+pub(in crate::runtime) fn settle_exit_slots(exit_slots: &mut HashMap<NodeId, NodeId>, node_index: &NodeIndex, chain: &mut Vec<(NodeId, NodeId)>) {
+    chain.clear();
+    chain.extend(exit_slots.iter().filter(|(id, _)| node_index.contains_key(id)).filter_map(|(&id, &slot)| {
+        let mut s = slot;
+        for _ in 0..=exit_slots.len() {
+            if node_index.contains_key(&s) { return Some((id, s)); }
+            s = *exit_slots.get(&s)?;
+        }
+        None
+    }));
+    exit_slots.clear();
+    exit_slots.extend(chain.drain(..));
 }
 
 #[cfg(test)]

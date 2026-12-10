@@ -70,9 +70,9 @@ pub(crate) struct TreeState {
     /// Whether this runtime has an attached playground (`hooks.playground.is_some()`).
     pub(crate) has_playground: bool,
     pub(in crate::runtime) exit_mask: exit_mask::Mask,
-    /// Each node playing its exit, and the sibling it stood before that is still in the tree:
-    /// it keeps that place in paint order (`PaintState::update_layer_paint_order`) though its
-    /// node is appended to storage.
+    /// Each node playing its exit, and the sibling it stood before that is still in the tree
+    /// (one still in its place, or one itself leaving): it keeps that place in paint order
+    /// (`PaintState::update_layer_paint_order`) though its node is appended to storage.
     pub(in crate::runtime) exit_slots: HashMap<NodeId, NodeId>,
     pub(in crate::runtime) key_index: key_index::KeyIndex,
     /// Packed explicit piecewise-linear scroll-fade stops (`ScrollFade::stops`) for `Globals::flags[2..4]`.

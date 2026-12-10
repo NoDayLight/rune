@@ -61,6 +61,7 @@ impl PaintState {
         is_launched: impl Fn(NodeId) -> bool,
         sticky_of: impl Fn(usize) -> bool,
         exiting: impl Fn(usize) -> bool,
+        any_exiting: bool,
     ) {
         self.layer_order_gen = self.layer_order_gen.wrapping_add(1);
         let n = tree.nodes.len();
@@ -131,21 +132,33 @@ impl PaintState {
             }
         }
         // A leaving node is appended to storage, but paints where it stood: just before the
-        // sibling it stood before (`TreeState::exit_slots`), when that one ranks with it.
+        // sibling it stood before (`TreeState::exit_slots`), when that one ranks with it. One
+        // with no such slot is linked last among its parent's children of its rank.
         self.order_exits.clear();
         if !tree.exit_slots.is_empty() {
+            // How many leaving slots lie between a slot and a sibling that stays: a slot that is
+            // itself leaving takes its place first, so the node bound for it follows it there.
+            let depth = |mut s: NodeId| {
+                let mut d = 0;
+                while let Some(&next) = tree.exit_slots.get(&s) && d < tree.exit_slots.len() {
+                    (s, d) = (next, d + 1);
+                }
+                d
+            };
             self.order_exits.extend(tree.exit_slots.iter().filter_map(|(id, before)| {
                 let (&e, &s) = (tree.node_index.get(id)?, tree.node_index.get(before)?);
-                (e != s && tree.nodes[e].parent() == tree.nodes[s].parent() && rank(e) == rank(s)).then_some((e, s))
+                (e != s && tree.nodes[e].parent() == tree.nodes[s].parent() && rank(e) == rank(s)).then(|| (depth(*before), e, s))
             }));
-            // In storage order, so leaving neighbours keep theirs.
+            // Then in storage order, so leaving neighbours bound for one slot keep theirs.
             self.order_exits.sort_unstable();
-            for &(e, s) in &self.order_exits {
+            for &(_, e, s) in &self.order_exits {
                 let parent = tree.nodes[e].parent().map_or(0, |p| p + 1);
                 move_before(&mut self.order_first, &mut self.order_next, parent, e, s);
             }
         }
-        self.exits_placed = !self.order_exits.is_empty();
+        // Any leaving node paints among its parent's children, at its slot or after them, never
+        // after its parent's later siblings as it would at the end of storage.
+        self.exits_placed = any_exiting;
         self.order_lifted.clear();
         self.order_lifted.extend(
             flying

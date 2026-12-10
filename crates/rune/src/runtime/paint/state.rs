@@ -108,10 +108,11 @@ pub(crate) struct PaintState {
     pub(super) order_lifted: Vec<usize>,
     pub(super) order_lifted_pos: Vec<u32>,
     pub(super) order_base_rank: Vec<usize>,
-    /// Leaving nodes moved back to their place among their siblings, as (node, before).
-    pub(super) order_exits: Vec<(usize, usize)>,
-    /// Some leaving node paints where it stood, not at the end of storage: the painter walks
-    /// `layer_paint_order`.
+    /// Leaving nodes moved back to their place among their siblings, as (how many leaving
+    /// slots lie between, node, before).
+    pub(super) order_exits: Vec<(usize, usize, usize)>,
+    /// Some node is leaving: it paints among its parent's children, not at the end of storage,
+    /// so the painter walks `layer_paint_order`.
     pub(super) exits_placed: bool,
     pub(super) order_above: Vec<usize>,
     /// Last resolved `(target_rect, zoom)` per anchored overlay node id, so an exiting overlay

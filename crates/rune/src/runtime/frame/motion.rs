@@ -319,6 +319,7 @@ impl RuntimeCore {
                     || tree.nodes[i].sticky.as_deref().is_some_and(crate::el::Sticky::has_edge)
             },
             |i| !scene.exiting().is_empty() && std::iter::successors(Some(i), |&p| tree.nodes[p].parent()).any(|p| matches!(scene.phase(tree.nodes[p].id), Some(PresencePhase::Exiting { .. }))),
+            !scene.exiting().is_empty(),
         );
     }
 }

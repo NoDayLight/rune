@@ -627,8 +627,8 @@ impl RuntimeCore {
         remap.clear();
         self.commit.apply_scratch.remap = remap;
         self.prune_detached_tables(false);
-        let node_index = &self.tree.node_index;
-        self.tree.exit_slots.retain(|id, _| node_index.contains_key(id));
+        // A leaving node whose slot just finished its own exit takes that one's slot.
+        super::apply::exits::settle_exit_slots(&mut self.tree.exit_slots, &self.tree.node_index, &mut self.commit.apply_scratch.exit_chain);
         if !self.paint.layer_paint_order().is_empty() || !self.motion.flying.is_empty() || self.tree.has_sticky || self.tree.has_raise || self.tree.has_paint_order || self.tree.has_above || self.tree.has_portal { self.update_layer_paint_order(); }
         self.refresh_modal_index();
         // A removed element's live sources (a `Pixels` stream) stop waking this window.
