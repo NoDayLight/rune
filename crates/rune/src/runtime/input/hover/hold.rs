@@ -29,6 +29,9 @@ pub(in crate::runtime) struct HoverHold {
     pub(super) active_alone: Option<NodeId>,
     /// `active_alone` candidate precomputed alongside `flips` during `refresh_hover_for_build`.
     pub(super) pending_alone: Option<NodeId>,
+    /// Hover tracks decided against the last build before a commit, for the elements it keeps
+    /// once it moved the tree's indices (`carry.rs`).
+    pub(super) carried: Option<super::carry::Carried>,
     #[cfg(test)]
     pub(in crate::runtime) interaction_passes: usize,
 }

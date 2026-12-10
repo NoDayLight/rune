@@ -803,9 +803,13 @@ impl RuntimeCore {
 
     /// A frame's commit for `why` (`CommitWhy` bits).
     pub(in crate::runtime) fn commit_for(&mut self, app: &mut dyn AppDriver, tx: &Tx, why: u16) {
+        // The hover this frame's pointer brought, decided against the frame the user saw: a
+        // commit that moves the tree's indices leaves nothing to hit-test until the build.
+        self.carry_interaction();
         self.commit.begin_watch(why);
         self.commit(app, tx);
         self.commit.end_watch();
+        self.land_carried_interaction();
     }
 
     /// Remounts virtual windows after a scroll request moved a viewport, without re-running
