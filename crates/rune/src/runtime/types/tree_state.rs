@@ -74,6 +74,10 @@ pub(crate) struct TreeState {
     /// (one still in its place, or one itself leaving): it keeps that place in paint order
     /// (`PaintState::update_layer_paint_order`) though its node is appended to storage.
     pub(in crate::runtime) exit_slots: HashMap<NodeId, NodeId>,
+    /// Each node still drawing shadows its view dropped while they fade out, and how many of
+    /// its shadows are its view's own: the rest go once their fade lands
+    /// (`props::land_shadow_fades`).
+    pub(in crate::runtime) shadow_fades: Vec<(NodeId, usize)>,
     pub(in crate::runtime) key_index: key_index::KeyIndex,
     /// Packed explicit piecewise-linear scroll-fade stops (`ScrollFade::stops`) for `Globals::flags[2..4]`.
     pub(in crate::runtime) fade_stops: [f32; 2],
@@ -244,6 +248,7 @@ impl TreeState {
             app_root: 0,
             exit_mask: Default::default(),
             exit_slots: HashMap::default(),
+            shadow_fades: Vec::new(),
             key_index: Default::default(),
             fade_stops: [0.0; 2],
             build_gen: 0,
