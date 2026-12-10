@@ -552,9 +552,13 @@ impl crate::runtime::tracks::MotionState {
         if lifted {
             self.settle_lifted(node_id, node_parent, paint, pinh, pcold, scale, dxy, [0.0; 2], [0.0; 2]);
             if let Some(c) = self.flight_clips.iter_mut().find(|c| c.id == node_id) {
-                let clip = c.blend(pinh.clip, travel);
+                let [clip, fade, origin] = c.blend([pinh.clip, pcold.fade, pcold.fade_origin], travel);
                 pinh.clip = clip;
                 pinh.paint_clip = clip;
+                pcold.fade = fade;
+                pcold.paint_fade = fade;
+                pcold.fade_origin = origin;
+                pcold.paint_fade_origin = origin;
             }
         } else {
             pinh.scale = scale;

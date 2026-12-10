@@ -135,7 +135,7 @@ fn chained_matched_flight_rematches_between_frames_in_scrolled_view_stay_in_boun
 const PICTURE: Color = Color { r: 0.9, g: 0.2, b: 0.1, a: 1.0 };
 
 #[derive(Default)]
-struct Grid { open: bool }
+struct Grid { open: bool, soft: bool }
 
 /// A picture in a grid that scrolls below a 60-point head and right of a 60-point sidebar, or
 /// open over the whole window, outside the grid.
@@ -144,6 +144,7 @@ fn grid_view(s: &Grid, _: &mut Cx<Grid>) -> El {
     let slot = if s.open { el().key("slot").size(80.0, 80.0) } else { picture().size(80.0, 80.0) };
     let cells = col().key("cells").w_full().child(el().w_full().h(100.0)).child(slot).child(el().w_full().h(400.0));
     let grid = col().key("grid").absolute(60.0, 60.0).size(340.0, 240.0).scroll(ScrollSpec { stick_bottom: false }).child(cells);
+    let grid = if s.soft { grid.clip_fade(16.0, 16.0, 16.0, 16.0) } else { grid };
     let root = col().size(400.0, 300.0).child(grid);
     if s.open { root.child(picture().absolute(0.0, 0.0).size(400.0, 300.0)) } else { root }
 }
@@ -161,8 +162,10 @@ fn picture_quad(rt: &Runtime<Grid>) -> ([f32; 4], [f32; 4], f32) {
     (r, c, w * h / (r[2] * r[3]).max(1e-3))
 }
 
-fn opened() -> Runtime<Grid> {
-    let mut rt = Runtime::new(Grid::default(), grid_view, (400.0, 300.0), Env::new(true, 1.0));
+fn opened() -> Runtime<Grid> { opened_in(Grid::default()) }
+
+fn opened_in(grid: Grid) -> Runtime<Grid> {
+    let mut rt = Runtime::new(grid, grid_view, (400.0, 300.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.wheel(200.0, 150.0, -60.0);
     for _ in 0..30 { rt.frame(1.0 / 60.0); }
@@ -224,4 +227,61 @@ fn a_flight_within_one_clipped_viewport_keeps_its_clip() {
         if !going { break; }
     }
     assert!(frames > 5, "it flew");
+}
+
+/// The picture's soft-edge widths this frame, left, top, right, bottom.
+fn picture_fade(rt: &Runtime<Grid>) -> [f32; 4] {
+    crate::render::unpack_fade(rt.instances.iter().find(|q| is_picture(q)).expect("the picture draws").fade).0.map(f32::abs)
+}
+
+/// Flying back into a grid with soft edges, the picture starts as it was seen, with hard edges
+/// at the window's, and the grid's 16-point fade grows in as the clip closes on the grid: no
+/// transparent band at the window's edges on the first frame, none riding the closing clip.
+#[test]
+fn a_flight_into_a_soft_edged_grid_starts_without_its_fade_and_lands_in_it() {
+    let mut rt = opened_in(Grid { soft: true, ..Grid::default() });
+    assert_eq!(picture_fade(&rt), [0.0; 4], "open over the window, it has no soft edges");
+    rt.update(|s, _| s.open = false);
+    rt.frame(1.0 / 120.0);
+    let first = picture_fade(&rt);
+    assert!(first.iter().all(|&w| w < 3.0), "the first frame shows no band of the grid's fade: {first:?}");
+    let mut last = first;
+    for _ in 0..240 {
+        if !rt.frame(1.0 / 120.0) { break; }
+        let fade = picture_fade(&rt);
+        assert!((0..4).all(|e| fade[e] >= last[e] - 0.05), "the fade only grows in: {last:?} -> {fade:?}");
+        last = fade;
+    }
+    let (rect, _, _) = picture_quad(&rt);
+    assert_eq!(rect, [60.0, 100.0, 80.0, 80.0], "landed in its cell");
+    let rest = rt.instances.iter().find(|q| is_picture(q)).expect("draws").fade;
+    let fresh = {
+        let mut r = Runtime::new(Grid { soft: true, ..Grid::default() }, grid_view, (400.0, 300.0), Env::new(true, 1.0));
+        r.frame(0.0);
+        r.wheel(200.0, 150.0, -60.0);
+        for _ in 0..30 { r.frame(1.0 / 60.0); }
+        r.instances.iter().find(|q| is_picture(q)).expect("draws").fade
+    };
+    assert_eq!(rest, fresh, "landed, its soft edges are a resting picture's in the grid");
+}
+
+/// Opened again mid-flight, the new flight starts in the clip and soft edges the closing one
+/// drew in (`FlightClip::drawn`), so neither the clip nor the fade steps on the re-match.
+#[test]
+fn a_rematch_mid_flight_continues_from_the_fade_it_drew() {
+    let mut rt = opened_in(Grid { soft: true, ..Grid::default() });
+    rt.update(|s, _| s.open = false);
+    for _ in 0..12 { rt.frame(1.0 / 120.0); }
+    let (_, before_clip, _) = picture_quad(&rt);
+    let before = picture_fade(&rt);
+    assert!(before.iter().all(|&w| w > 1.0 && w < 15.0), "mid-flight, the fade is part grown: {before:?}");
+    rt.update(|s, _| s.open = true);
+    rt.frame(1.0 / 120.0);
+    let (_, clip, _) = picture_quad(&rt);
+    let fade = picture_fade(&rt);
+    assert!((0..4).all(|e| (fade[e] - before[e]).abs() < 3.0), "the fade carries on from where it was: {before:?} -> {fade:?}");
+    assert!((0..4).all(|e| (clip[e] - before_clip[e]).abs() < 12.0), "so does the clip: {before_clip:?} -> {clip:?}");
+    for _ in 0..240 { if !rt.frame(1.0 / 120.0) { break; } }
+    assert_eq!(picture_fade(&rt), [0.0; 4], "open again, its edges are hard");
+    assert_eq!(picture_quad(&rt).2, 1.0, "and it shows whole");
 }

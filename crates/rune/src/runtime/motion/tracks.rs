@@ -177,7 +177,7 @@ impl MotionState {
     #[inline]
     /// The clip lifted matched flight `id` drew in on its last frame (`flights::FlightClip`).
     pub(in crate::runtime) fn flight_clip(&self, id: NodeId) -> Option<[f32; 4]> {
-        self.flight_clips.iter().find(|c| c.id == id).map(|c| c.drawn)
+        self.flight_clips.iter().find(|c| c.id == id).map(|c| c.drawn[0])
     }
 
     pub(in crate::runtime) fn flights(&self) -> &[TextFlight] {
