@@ -148,8 +148,8 @@ fn a_wheel_scroll_runs_each_rows_hover_handler_once() {
     assert_eq!(rt.state.enters, [5, 10]);
 }
 
-/// Moving the pointer ends the hold on that frame, and hover follows the pointer through the
-/// rest of the scroll as it did.
+/// Moving the pointer ends the hold on that frame: hover follows the pointer until the hand
+/// scrolls again.
 #[test]
 fn moving_the_pointer_during_a_wheel_scroll_hovers_at_once() {
     let mut rt = hovering();
@@ -162,6 +162,68 @@ fn moving_the_pointer_during_a_wheel_scroll_hovers_at_once() {
     assert!(rt.clock < 1.0 / 120.0 * 4.0 + HAND_HOLD, "well inside the hold");
     assert!(shown(&rt).contains(&"a7".to_string()), "the moved pointer hovers the row under it: {:?}", shown(&rt));
     assert!(rt.pointer.hover_hold().released());
+}
+
+/// A pointer nudge mid-scroll hovers the row under it on its frame, and the hand's next step
+/// holds hover again, as browsers suppress hover again on the next scroll step: the nudged-to
+/// row leaves as it's carried off, and nothing else lights until the scroll settles.
+#[test]
+fn the_hands_next_step_after_a_pointer_nudge_holds_hover_again() {
+    let mut rt = hovering();
+    rt.wheel(100.0, 110.0, -40.0);
+    rt.frame(1.0 / 120.0);
+    rt.pointer_move(100.0, 111.0);
+    rt.frame(1.0 / 120.0);
+    assert!(shown(&rt).contains(&"a7".to_string()), "the nudge hovers the row under it on its frame: {:?}", shown(&rt));
+    assert!(rt.pointer.hover_hold().released());
+    let r7 = rt.tree.nodes.iter().find(|n| n.named("r7")).unwrap().id;
+    let start = rt.clock;
+    rt.wheel(100.0, 111.0, -40.0);
+    rt.frame(1.0 / 120.0);
+    assert_eq!(rt.scroll.scrolls.values().next().unwrap().offset, 80.0);
+    assert!(!rt.pointer.hover_hold().released(), "the next step holds hover again");
+    assert_eq!(rt.scene.store().target(r7, P_HOVER), Some(0.0), "the nudged-to row lets go as it's carried off");
+    let mut resolved = None;
+    for f in 0..60 {
+        let shown = shown(&rt);
+        if shown.contains(&"a9".to_string()) { resolved = Some(rt.clock - start); break; }
+        assert!(shown.iter().all(|k| k == "a5" || k == "a7"), "frame {f}: no row the wheel brings under the pointer lights: {shown:?}");
+        rt.frame(1.0 / 120.0);
+    }
+    let held = resolved.expect("hover resolves at the pointer once the scroll settles");
+    assert!(held >= HAND_HOLD - 1e-6, "it waits a hold past the step: {held}");
+}
+
+/// Rows lit on hover, each with a `hover_alone` strip along its lower half.
+fn alone_rows(_: &(), _: &mut Cx<()>) -> El {
+    let rows = col().key("rows").w_full().children((0..20).map(|k| el().key(format!("r{k}")).w_full().h(40.0).hover(Color::WHITE)
+        .child(el().key(format!("s{k}")).absolute(0.0, 20.0).w_full().h(20.0).hover(Color::WHITE).hover_alone())));
+    col().size(200.0, 200.0).child(col().key("scroll").size(200.0, 200.0).scroll(crate::ScrollSpec { stick_bottom: false }).child(rows))
+}
+
+/// A hand's scroll that brings a row's `hover_alone` strip under the pointer, while the pointer
+/// stays on the row, keeps the row lit through the hold: the strip's entry waits, and so does
+/// the row's leave it would cause. Once the scroll settles, the strip takes hover from its row.
+#[test]
+fn a_hover_alone_child_carried_under_the_pointer_keeps_its_row_lit_until_the_scroll_settles() {
+    let mut rt = Runtime::new((), alone_rows, (200.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.pointer_move(100.0, 85.0);
+    rt.frame(1.0 / 120.0);
+    let id = |rt: &Runtime<()>, k: &str| rt.tree.nodes.iter().find(|n| n.named(k)).unwrap().id;
+    let (r2, s2) = (id(&rt, "r2"), id(&rt, "s2"));
+    assert_eq!(rt.scene.store().target(r2, P_HOVER), Some(1.0), "the pointer rests on row 2's upper half");
+    rt.wheel(100.0, 85.0, -20.0);
+    rt.frame(1.0 / 120.0);
+    assert_eq!(rt.scroll.scrolls.values().next().unwrap().offset, 20.0);
+    for f in 0..6 {
+        assert_eq!(rt.scene.store().target(r2, P_HOVER), Some(1.0), "frame {f}: row 2, still under the pointer, stays lit");
+        assert_ne!(rt.scene.store().target(s2, P_HOVER), Some(1.0), "frame {f}: its strip waits for the scroll to settle");
+        rt.frame(1.0 / 120.0);
+    }
+    for _ in 0..30 { rt.frame(1.0 / 120.0); }
+    assert_eq!(rt.scene.store().target(s2, P_HOVER), Some(1.0), "settled, the strip under the pointer is hovered");
+    assert_eq!(rt.scene.store().target(r2, P_HOVER), Some(0.0), "and its row shows no hover of its own");
 }
 
 #[test]

@@ -683,6 +683,7 @@ impl RuntimeCore {
     /// (`Self::wheel_notch`).
     #[allow(clippy::too_many_arguments)]
     fn wheel_x(&mut self, gesture: Attempt, x: f32, y: f32, dx: f32, notch: bool, momentum: bool, phased: bool, start: crate::runtime::gesture_dispatch::WheelStart) {
+        self.pointer.rearm_hover_hold();
         let latched = match self.scroll.wheel_lock.owner_of(gesture) { Some(WheelOwner::Horizontal(id)) => Some(*id), _ => None }.filter(|id| {
             self.tree.node_index.get(id).is_some_and(|&i| self.is_scroll_viewport(i, true))
         });
@@ -750,6 +751,7 @@ impl RuntimeCore {
             return;
         }
         self.dismiss_help_on_scroll();
+        self.pointer.rearm_hover_hold();
         let Some(id) = self.scroll_at_axis(x, y, true) else { return };
         let now = self.now_clock();
         if let Some(st) = self.scroll.scrolls.get_mut(&id) && vx != 0.0 { st.hand_moved(now); }

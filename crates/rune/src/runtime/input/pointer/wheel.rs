@@ -231,9 +231,10 @@ impl RuntimeCore {
     /// A wheel, a notch, a trackpad or a fling lets go of scroll holds and closes help. Hover
     /// stays held: content the hand carries under a still pointer isn't content the pointer
     /// went to, so hover resolves once the pointer moves or the scroll settles
-    /// (`ScrollState::hand`), as browsers re-hover once a scroll pauses.
+    /// (`ScrollState::hand`), as browsers re-hover once a scroll pauses. A pointer move
+    /// mid-scroll hovers at once; the hand's next step holds hover again.
     #[inline]
-    pub(in crate::runtime) fn wheel_input_begins(&mut self) { self.drop_scroll_holds(); self.dismiss_help_on_scroll(); }
+    pub(in crate::runtime) fn wheel_input_begins(&mut self) { self.pointer.rearm_hover_hold(); self.drop_scroll_holds(); self.dismiss_help_on_scroll(); }
 
     /// The vertical viewport a delta `dy` at (x, y) scrolls now, and whether it continues the run
     /// (`WheelLock::vertical_run`) rather than starting one (`Self::wheel_target`). None ends the
