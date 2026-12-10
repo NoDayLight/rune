@@ -108,6 +108,11 @@ pub(crate) struct PaintState {
     pub(super) order_lifted: Vec<usize>,
     pub(super) order_lifted_pos: Vec<u32>,
     pub(super) order_base_rank: Vec<usize>,
+    /// Leaving nodes moved back to their place among their siblings, as (node, before).
+    pub(super) order_exits: Vec<(usize, usize)>,
+    /// Some leaving node paints where it stood, not at the end of storage: the painter walks
+    /// `layer_paint_order`.
+    pub(super) exits_placed: bool,
     pub(super) order_above: Vec<usize>,
     /// Last resolved `(target_rect, zoom)` per anchored overlay node id, so an exiting overlay
     /// holds its position if its anchor unmounts mid-exit instead of snapping to `(0, 0)`.
@@ -236,6 +241,8 @@ impl PaintState {
             row_lifts: Vec::new(),
             layer_paint_order: Vec::new(),
             layer_order_gen: 0,
+            order_exits: Vec::new(),
+            exits_placed: false,
             lifted_anchors: Vec::new(),
             order_first: Vec::new(),
             order_next: Vec::new(),

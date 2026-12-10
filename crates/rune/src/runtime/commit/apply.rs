@@ -697,12 +697,14 @@ impl RuntimeCore {
         scratch.released_layouts.clear();
         if !any_gone {
             old_nodes = apply_scratch::clear_old_nodes(old_nodes, &memo_reused, &mut scratch.moved_spans);
+            self.tree.exit_slots.clear();
         } else {
             let mut pruned = apply_scratch::take_cleared(&mut scratch.pruned);
             exits::retire_removed_nodes(
                 &mut self.tree.node_index, &mut self.scene, &taffy, &self.commit.virtuals, &self.motion.flying,
                 &mut self.text, self.env.scale, self.reduced_motion,
                 &mut nodes, &mut old_nodes, old_present_len, present_len, tx, instant, &drew_nothing, &exit_parents, &mut scratch, &mut pruned,
+                &mut self.tree.exit_slots,
             );
             for old in &pruned { self.hover_pruned(old); }
             pruned.clear();
