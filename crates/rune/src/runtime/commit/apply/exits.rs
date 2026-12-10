@@ -498,9 +498,28 @@ pub(super) fn retire_removed_nodes(
     exit_parents: &HashSet<NodeId>,
     scratch: &mut apply_scratch::ApplyScratch,
     pruned: &mut Vec<Node>,
+    exit_slots: &mut HashMap<NodeId, NodeId>,
 ) {
     scratch.old_ids.clear();
     scratch.old_ids.extend(old_nodes.iter().map(|n| n.id));
+    // A leaving node keeps its place among its siblings: before the first one after it that is
+    // still in the tree. Walking the old tree backwards, `next_live[parent]` is that sibling; a
+    // node that was already leaving sits at the end and keeps the slot it had, if still there.
+    let kept = std::mem::take(exit_slots);
+    let stays = |id: NodeId| node_index.get(&id).is_some_and(|&i| i < present_len);
+    scratch.next_live.clear();
+    scratch.next_live.resize(old_nodes.len() + 1, None);
+    scratch.exit_before.clear();
+    scratch.exit_before.resize(old_nodes.len(), None);
+    // A moved stub (a subtree memo carried over) keeps its id and parent: it is a sibling that stays.
+    for (oi, n) in old_nodes.iter().enumerate().rev() {
+        let p = n.parent().map_or(0, |p| p + 1);
+        if stays(n.id) {
+            scratch.next_live[p] = Some(n.id);
+        } else {
+            scratch.exit_before[oi] = scratch.next_live[p].or_else(|| kept.get(&n.id).copied().filter(|&s| stays(s)));
+        }
+    }
     let old_ids = &scratch.old_ids;
     let collapses = plan_hold_layout_collapses(
         node_index, scene, taffy, virtuals, flying, reduced_motion,
@@ -645,6 +664,7 @@ pub(super) fn retire_removed_nodes(
             old.local = collapsed_local;
             old.set_collapsing(true);
         }
+        if let Some(before) = scratch.exit_before[oi] { exit_slots.insert(old.id, before); }
         node_index.insert(old.id, nodes.len());
         nodes.push(old);
     }

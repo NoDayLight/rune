@@ -2,6 +2,26 @@
 //! `El::paint_order`, sticky headers, `.raise()`, matched flights, anchored overlays and portals.
 use super::*;
 
+/// Moves `e` in `parent`'s child list (`first` heads, `next` links; `next.len()` ends one) to
+/// just before its sibling `s`. Leaves the list as it is if either isn't in it.
+fn move_before(first: &mut [usize], next: &mut [usize], parent: usize, e: usize, s: usize) {
+    let end = next.len();
+    let before = |first: &[usize], next: &[usize], x: usize| -> Option<usize> {
+        // The child linked to `x` (`end` when `x` heads the list), if `x` is in it.
+        let (mut prev, mut k) = (end, first[parent]);
+        while k < end {
+            if k == x { return Some(prev); }
+            (prev, k) = (k, next[k]);
+        }
+        None
+    };
+    let (Some(pe), Some(_)) = (before(first, next, e), before(first, next, s)) else { return };
+    if pe == end { first[parent] = next[e]; } else { next[pe] = next[e]; }
+    let Some(ps) = before(first, next, s) else { return };
+    next[e] = s;
+    if ps == end { first[parent] = e; } else { next[ps] = e; }
+}
+
 impl PaintState {
     #[inline]
     pub(in crate::runtime) fn layer_paint_order(&self) -> &[usize] {
@@ -110,6 +130,22 @@ impl PaintState {
                 prepend(&mut self.order_first, &mut self.order_next, i);
             }
         }
+        // A leaving node is appended to storage, but paints where it stood: just before the
+        // sibling it stood before (`TreeState::exit_slots`), when that one ranks with it.
+        self.order_exits.clear();
+        if !tree.exit_slots.is_empty() {
+            self.order_exits.extend(tree.exit_slots.iter().filter_map(|(id, before)| {
+                let (&e, &s) = (tree.node_index.get(id)?, tree.node_index.get(before)?);
+                (e != s && tree.nodes[e].parent() == tree.nodes[s].parent() && rank(e) == rank(s)).then_some((e, s))
+            }));
+            // In storage order, so leaving neighbours keep theirs.
+            self.order_exits.sort_unstable();
+            for &(e, s) in &self.order_exits {
+                let parent = tree.nodes[e].parent().map_or(0, |p| p + 1);
+                move_before(&mut self.order_first, &mut self.order_next, parent, e, s);
+            }
+        }
+        self.exits_placed = !self.order_exits.is_empty();
         self.order_lifted.clear();
         self.order_lifted.extend(
             flying
