@@ -645,7 +645,8 @@ impl RuntimeCore {
                 paint_tracks::commit_paint(&mut self.scene, id, P_PRESS_C, prev_press, vis.press(), spring_c, instant);
             }
             if !vis.cold.is_empty() || prev_cold {
-                paint_tracks::commit_cold_paint(&mut self.scene, &self.tree.nodes, id, vis, old, live_colors, spring_c, spring_l, instant);
+                let fading = paint_tracks::commit_cold_paint(&mut self.scene, &self.tree.nodes, id, vis, old, live_colors, spring_c, spring_l, instant);
+                if !fading.is_empty() { nodes[i].vis.cold_mut().shadows.extend(fading); }
             }
 
             // Streaming word reveal.

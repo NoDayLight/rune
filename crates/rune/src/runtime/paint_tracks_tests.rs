@@ -232,3 +232,81 @@ fn fold_limit_uses_old_nodes_index_when_node_index_shifted() {
     let actual = rt.core().fold_limit(target_id, shifted_hint, &mut finder2);
     assert_eq!(actual, expected, "fold_limit must look up old_nodes, not shifted new node_index");
 }
+
+struct Lit { on: bool }
+
+const SHADOW_INK: Color = Color { r: 0.2, g: 0.1, b: 0.6, a: 0.5 };
+
+fn lit_view(s: &Lit, _: &mut Cx<Lit>) -> El {
+    let card = el().key("card").size(80.0, 40.0).fill(Color::WHITE);
+    let card = if s.on { card.box_shadow(crate::el::Shadow { x: 3.0, y: 4.0, blur: 10.0, spread: 0.0, color: SHADOW_INK, inset: false }) } else { card };
+    col().w_full().h_full().padding(20.0).child(card)
+}
+
+fn lit(on: bool) -> Runtime<Lit> {
+    let mut rt = Runtime::new(Lit { on }, lit_view, (200.0, 120.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let mut n = 0;
+    while n < 240 && rt.frame(1.0 / 120.0) { n += 1; }
+    rt
+}
+
+fn card(rt: &Runtime<Lit>) -> &Node { rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("card")).unwrap() }
+
+/// The shadow `k` of the card as it draws this frame: its colour and geometry tracks over its
+/// resting value.
+fn drawn_shadow(rt: &Runtime<Lit>, k: usize) -> Option<crate::el::Shadow> {
+    let n = card(rt);
+    let sh = *n.vis.shadows.get(k)?;
+    let color = rt.color(n.id, P_SHADOWS[k], sh.color);
+    Some(crate::el::Shadow { color, ..rt.core().shadow_at(n.id, k, &sh) })
+}
+
+fn shadow_quads(rt: &Runtime<Lit>) -> usize {
+    rt.instances.iter().filter(|i| i.params[1] == crate::render::KIND_SHADOW || i.params[1] == crate::render::KIND_INSET).count()
+}
+
+#[test]
+fn an_added_shadow_fades_in_from_transparent_at_its_own_geometry() {
+    let mut rt = lit(false);
+    assert_eq!(shadow_quads(&rt), 0);
+    rt.update(|s, _| s.on = true);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    let sh = drawn_shadow(&rt, 0).expect("the card has its shadow");
+    assert!(sh.color.a > 0.0 && sh.color.a < SHADOW_INK.a, "it fades in, not lands: {:?}", sh.color);
+    let hue = [sh.color.r - SHADOW_INK.r, sh.color.g - SHADOW_INK.g, sh.color.b - SHADOW_INK.b];
+    assert!(hue.iter().all(|d| d.abs() < 1e-3), "in its own hue: {:?}", sh.color);
+    assert_eq!((sh.x, sh.y, sh.blur), (3.0, 4.0, 10.0), "at its own geometry, from the first frame");
+    let mut n = 0;
+    while n < 240 && rt.frame(1.0 / 120.0) { n += 1; }
+    assert_eq!(drawn_shadow(&rt, 0).unwrap().color, SHADOW_INK, "and rests at its colour");
+}
+
+#[test]
+fn a_removed_shadow_fades_out_at_its_last_geometry_and_then_is_gone() {
+    let mut rt = lit(true);
+    assert_eq!(shadow_quads(&rt), 1);
+    rt.update(|s, _| s.on = false);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    let sh = drawn_shadow(&rt, 0).expect("the leaving shadow still draws");
+    assert!(sh.color.a > 0.0 && sh.color.a < SHADOW_INK.a, "it fades out, not vanishes: {:?}", sh.color);
+    assert_eq!((sh.x, sh.y, sh.blur), (3.0, 4.0, 10.0), "where it was");
+    assert_eq!(shadow_quads(&rt), 1, "and paints");
+    let mut n = 0;
+    while n < 240 && rt.frame(1.0 / 120.0) { n += 1; }
+    assert_eq!(shadow_quads(&rt), 0, "faded out, it paints nothing");
+}
+
+#[test]
+fn an_instant_commit_lands_a_shadow_added_or_removed() {
+    let mut rt = lit(false);
+    rt.update(|s, tx| { s.on = true; tx.instant(); });
+    rt.frame(1.0 / 120.0);
+    assert_eq!(drawn_shadow(&rt, 0).unwrap().color, SHADOW_INK, "added, it lands");
+    rt.update(|s, tx| { s.on = false; tx.instant(); });
+    rt.frame(1.0 / 120.0);
+    assert_eq!(shadow_quads(&rt), 0, "removed, it's gone at once");
+    assert!(card(&rt).vis.shadows.is_empty());
+}

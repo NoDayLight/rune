@@ -265,7 +265,11 @@ pub(in crate::runtime) fn commit_paint<T: rune_motion::Animatable + PartialEq>(
     }
 }
 
+/// Commits the paint a node keeps cold (shadows, gradients), and returns the shadows the view
+/// dropped that are still fading out: the caller appends them to the node's own, so they keep
+/// drawing until they show nothing.
 #[allow(clippy::too_many_arguments)]
+#[must_use]
 pub(in crate::runtime) fn commit_cold_paint(
     scene: &mut Scene,
     old_nodes: &[Node],
@@ -276,13 +280,16 @@ pub(in crate::runtime) fn commit_cold_paint(
     spring_c: Spring,
     spring_l: Spring,
     instant: bool,
-) {
+) -> Vec<crate::el::Shadow> {
     fn prev_vis<'a>(old_nodes: &'a [Node], vis: &'a Visual, old: Option<usize>) -> Option<&'a Visual> {
         let o = old?;
         Some(if old_nodes[o].is_moved_stub() { vis } else { &old_nodes[o].vis })
     }
+    let prev = prev_vis(old_nodes, vis, old);
     for (k, sh) in vis.shadows.iter().take(P_SHADOWS.len()).enumerate() {
-        let was = prev_vis(old_nodes, vis, old).and_then(|o| o.shadows.get(k).copied());
+        // A shadow added to an element that was already here fades in from its own colour at
+        // no alpha, where it lies, as CSS pads the shorter shadow list with transparent ones.
+        let was = prev.map(|o| o.shadows.get(k).copied().unwrap_or(crate::el::Shadow { color: sh.color.alpha(0.0), ..*sh }));
         // An inset ring where a drop shadow was (or the other way) is another shadow, not this
         // one changing: it lands rather than morphing between the two.
         let instant = instant || was.is_some_and(|w| w.inset != sh.inset);
@@ -291,8 +298,23 @@ pub(in crate::runtime) fn commit_cold_paint(
         }
         commit_paint(scene, id, P_SHADOW_GEO[k], was.map(|w| shadow_geo(&w)), shadow_geo(sh), spring_l, instant);
     }
-    let prev_shadows = prev_vis(old_nodes, vis, old).map_or(0, |o| o.shadows.len()).min(P_SHADOWS.len());
-    for k in vis.shadows.len()..prev_shadows {
+    let prev_shadows = prev.map_or(0, |o| o.shadows.len()).min(P_SHADOWS.len());
+    let mut fading = Vec::new();
+    if let Some(prev) = prev && vis.shadows.len() < prev_shadows {
+        // The ones the view dropped fade out where they were: while any still shows, the node
+        // keeps them, resting at no alpha, and a later commit drops them once they show nothing.
+        let gone = &prev.shadows[vis.shadows.len()..prev_shadows];
+        let shows = |k: usize, sh: &crate::el::Shadow| sh.color.a > 0.0 || scene.store().is_animating(id, P_SHADOWS[k]);
+        if !instant && gone.iter().enumerate().any(|(j, sh)| shows(vis.shadows.len() + j, sh)) {
+            for (j, sh) in gone.iter().enumerate() {
+                let k = vis.shadows.len() + j;
+                let out = crate::el::Shadow { color: sh.color.alpha(0.0), ..*sh };
+                commit_paint(scene, id, P_SHADOWS[k], Some(sh.color), out.color, spring_c, false);
+                fading.push(out);
+            }
+        }
+    }
+    for k in vis.shadows.len() + fading.len()..prev_shadows {
         scene.store_mut().remove(id, P_SHADOWS[k]);
         scene.store_mut().remove(id, P_SHADOW_GEO[k]);
     }
@@ -331,6 +353,7 @@ pub(in crate::runtime) fn commit_cold_paint(
             }
         }
     }
+    fading
 }
 
 /// True when `nodes[i]` has the same parent, frame, visual, text colour, transition and
