@@ -2,7 +2,7 @@
 //! live bindings and retained exits.
 use super::*;
 
-mod exits;
+pub(super) mod exits;
 mod growth;
 mod keep_epoch;
 pub(in crate::runtime) mod scan;

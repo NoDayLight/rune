@@ -39,8 +39,8 @@ pub(crate) struct ApplyScratch {
     /// Per old parent (index + 1): the nearest following child still in the tree, while
     /// `retire_removed_nodes` walks the old tree backwards.
     pub(in crate::runtime) next_live: Vec<Option<NodeId>>,
-    /// Per old node: the sibling still in the tree it stood before, if it leaves.
-    pub(in crate::runtime) exit_before: Vec<Option<NodeId>>,
+    /// Leaving nodes and their settled slots, while `exits::settle_exit_slots` follows chains.
+    pub(in crate::runtime) exit_chain: Vec<(NodeId, NodeId)>,
     pub(in crate::runtime) moved_spans: Vec<(usize, usize)>,
     pub(in crate::runtime) remap: Vec<Option<usize>>,
     /// `TextSystem::layout_id` of each old single-layout text released by `release_kept_layouts`,

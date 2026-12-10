@@ -69,7 +69,7 @@ fn update_layer_paint_order_matches_full_sort_across_ranks_and_sticky() {
         let tree = &core.tree;
         let sticky_of = |i: usize| tree.nodes[i].sticky.as_deref().is_some_and(crate::el::Sticky::has_edge);
         let (exp_first, exp_next) = reference_order(tree, sticky_of);
-        core.paint.update_layer_paint_order(tree, None, &[], |_| false, sticky_of, |_| false);
+        core.paint.update_layer_paint_order(tree, None, &[], |_| false, sticky_of, |_| false, false);
         assert_eq!(core.paint.order_first, exp_first, "{label}: order_first mismatch");
         assert_eq!(core.paint.order_next, exp_next, "{label}: order_next mismatch");
     };
@@ -188,4 +188,135 @@ fn a_leaving_element_moves_only_among_siblings_of_its_rank() {
     let [white, red, blue] = pane_quads(&rt);
     let (white, red, blue) = (white.expect("white"), red.expect("red, fading"), blue.expect("blue"));
     assert!(blue < white && white < red, "blue stays under both, and red over white: {blue} {white} {red}");
+}
+
+const RED: crate::Color = crate::Color { r: 0.9, g: 0.1, b: 0.1, a: 1.0 };
+const GREEN: crate::Color = crate::Color { r: 0.1, g: 0.8, b: 0.1, a: 1.0 };
+const BLUE: crate::Color = crate::Color { r: 0.1, g: 0.1, b: 0.9, a: 1.0 };
+const YELLOW: crate::Color = crate::Color { r: 0.9, g: 0.9, b: 0.1, a: 1.0 };
+
+fn is_white(f: &[f32; 4]) -> bool { f[0] > 0.5 && f[1] > 0.5 && f[2] > 0.5 }
+fn is_red(f: &[f32; 4]) -> bool { f[0] > f[1] + 0.3 && f[0] > f[2] + 0.3 }
+fn is_green(f: &[f32; 4]) -> bool { f[1] > f[0] + 0.3 && f[1] > f[2] + 0.3 }
+fn is_blue(f: &[f32; 4]) -> bool { f[2] > f[0] + 0.3 && f[2] > f[1] + 0.3 }
+fn is_yellow(f: &[f32; 4]) -> bool { f[0] > f[2] + 0.3 && f[1] > f[2] + 0.3 }
+
+/// Where the first rect quad whose fill `hue` picks comes in the frame's instances.
+fn quad_of<S: 'static>(rt: &Runtime<S>, hue: fn(&[f32; 4]) -> bool) -> Option<usize> {
+    rt.instances.iter().position(|q| q.params[1] == crate::render::KIND_RECT && hue(&q.fill))
+}
+
+/// The last child of the first of two overlapping cards, fading out, stays inside its card:
+/// it has no sibling after it to stand before, and still paints under the second card.
+#[test]
+fn a_leaving_last_child_paints_under_its_parents_later_siblings() {
+    fn cards(gone: &bool, _: &mut Cx<bool>) -> El {
+        let first = el().key("card-0").absolute(0.0, 0.0).size(60.0, 60.0).fill(crate::Color::WHITE)
+            .child(el().key("tag").size(10.0, 10.0).fill(GREEN))
+            .children((!*gone).then(|| el().key("light").absolute(30.0, 30.0).size(30.0, 30.0).fill(RED).transition(crate::Transition::opacity())));
+        col().size(100.0, 100.0).child(first).child(el().key("card-1").absolute(20.0, 20.0).size(60.0, 60.0).fill(BLUE))
+    }
+    let mut rt = Runtime::new(false, cards, (100.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|s, _| *s = true);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    assert_eq!(rt.core().scene.exiting().len(), 1, "the light is playing its exit");
+    let (light, second) = (quad_of(&rt, is_red).expect("the light, fading"), quad_of(&rt, is_blue).expect("the second card"));
+    assert!(light < second, "the light paints inside the first card, under the second: {light} {second}");
+}
+
+#[derive(Default)]
+struct Row { gone: [bool; 4], slow_first: bool }
+
+/// Four overlapping children `a, e, s, d` (white, red, green, blue), each fading out when it
+/// leaves; `e`'s exit is long when `slow_first` is set.
+fn row(s: &Row, _: &mut Cx<Row>) -> El {
+    let fills = [crate::Color::WHITE, RED, GREEN, BLUE];
+    col().size(100.0, 100.0).children((0..4).filter(|&k| !s.gone[k]).map(|k| {
+        let fade = if k == 1 && s.slow_first {
+            crate::Transition::opacity().springs(rune_motion::SpringPair { enter: rune_motion::Spring::new(1.2, 0.0), exit: rune_motion::Spring::new(1.2, 0.0) })
+        } else {
+            crate::Transition::opacity()
+        };
+        el().key(format!("child-{k}")).absolute(k as f32 * 10.0, k as f32 * 10.0).size(60.0, 60.0).fill(fills[k]).transition(fade)
+    }))
+}
+
+/// `a, e, s, d`: `e` leaves bound for `s`; `s` then leaves mid-exit bound for `d`.
+fn two_leaving(slow_first: bool) -> Runtime<Row> {
+    let mut rt = Runtime::new(Row { slow_first, ..Row::default() }, row, (100.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|s, _| s.gone[1] = true);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    rt.update(|s, _| s.gone[2] = true);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    assert_eq!(rt.core().scene.exiting().len(), 2, "e and s are both playing their exits");
+    rt
+}
+
+/// Two leaving neighbours keep their order and their place: `e` stays before `s`, and both
+/// before `d`, though `e`'s slot left the tree's order after it.
+#[test]
+fn two_leaving_neighbours_keep_their_order_before_the_sibling_after_them() {
+    let mut rt = two_leaving(false);
+    let at = |rt: &Runtime<Row>| [is_white as fn(&[f32; 4]) -> bool, is_red, is_green, is_blue].map(|c| quad_of(rt, c));
+    let [a, e, s, d] = at(&rt).map(|q| q.expect("all four draw"));
+    assert!(a < e && e < s && s < d, "a, e, s, d while both fade: {a} {e} {s} {d}");
+    // `e` left first and finishes first; once it is pruned and the tree re-indexed, `s` keeps
+    // its place.
+    for _ in 0..240 {
+        rt.frame(1.0 / 120.0);
+        if rt.core().scene.exiting().len() == 1 { break; }
+    }
+    assert_eq!(rt.core().scene.exiting().len(), 1, "e has finished its exit");
+    rt.frame(1.0 / 120.0);
+    let [a, e, s, d] = at(&rt);
+    assert_eq!(e, None, "e is gone");
+    let (a, s, d) = (a.expect("a"), s.expect("s, fading"), d.expect("d"));
+    assert!(a < s && s < d, "s keeps its place after the prune: {a} {s} {d}");
+}
+
+/// When the slot a leaving node is bound for finishes its own exit first, the node takes that
+/// slot's: `e` (slow) stays before `d` once `s` (fast) is pruned.
+#[test]
+fn a_leaving_node_takes_its_slots_slot_when_that_one_is_pruned() {
+    let mut rt = two_leaving(true);
+    for _ in 0..240 {
+        rt.frame(1.0 / 120.0);
+        if quad_of(&rt, is_green).is_none() && rt.core().scene.exiting().len() == 1 { break; }
+    }
+    assert_eq!(rt.core().scene.exiting().len(), 1, "s has finished its exit, e still plays its slow one");
+    rt.frame(1.0 / 120.0);
+    let (a, e, d) = (quad_of(&rt, is_white).expect("a"), quad_of(&rt, is_red).expect("e, fading"), quad_of(&rt, is_blue).expect("d"));
+    assert!(a < e && e < d, "e stays between a and d: {a} {e} {d}");
+}
+
+/// A sticky header and an anchored overlay over a leaving row still paint above it: the row
+/// moves only among the rows of its rank.
+#[test]
+fn a_sticky_header_and_an_anchored_overlay_stay_over_a_leaving_row() {
+    fn list(gone: &Option<usize>, _: &mut Cx<Option<usize>>) -> El {
+        let rows = (0..4).filter(|k| Some(*k) != *gone).map(|k| {
+            el().key(format!("row-{k}")).w_full().h(30.0).fill(if k >= 2 { RED } else { crate::Color::WHITE }).transition(crate::Transition::opacity())
+        });
+        let scroll = col().key("list").size(100.0, 80.0).scroll(crate::ScrollSpec { stick_bottom: false })
+            .child(el().key("header").w_full().h(20.0).fill(GREEN).sticky_top(0.0))
+            .children(rows);
+        col().size(100.0, 100.0).child(scroll)
+            .child(el().key("pop").size(40.0, 20.0).fill(YELLOW).anchored("row-1", Side::Bottom, Align::Start, 0.0))
+    }
+    for gone in [2, 3] {
+        let mut rt = Runtime::new(None, list, (100.0, 100.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(move |s, _| *s = Some(gone));
+        rt.frame(1.0 / 120.0);
+        rt.frame(1.0 / 120.0);
+        assert_eq!(rt.core().scene.exiting().len(), 1, "row {gone} is playing its exit");
+        let leaving = rt.instances.iter().enumerate().filter(|(_, q)| q.params[1] == crate::render::KIND_RECT && q.fill[0] > q.fill[1] + 0.3).map(|(k, _)| k).collect::<Vec<_>>();
+        let (header, pop) = (quad_of(&rt, is_green).expect("header"), quad_of(&rt, is_yellow).expect("overlay"));
+        assert!(leaving.iter().all(|&k| k < header && k < pop), "row {gone} paints under the header {header} and the overlay {pop}: {leaving:?}");
+    }
 }
