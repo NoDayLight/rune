@@ -990,3 +990,20 @@ fn rotated_clip_buffers_draw_upright_like_its_poster_on(gpu: Gpu) {
         }
     }
 }
+
+/// A window's first clip builds its renderer on a thread of its own. Built for the other formats
+/// the window draws to as well (its layers' `Rgba16Float`), it arrives with their pipelines, so
+/// taking those formats on compiles nothing on the UI thread in the frame the clip first shows.
+#[test]
+fn a_renderer_built_for_other_formats_compiles_none_of_them_here() {
+    let Some(gpu) = Gpu::headless_wgpu() else { return };
+    let (sent, heard) = std::sync::mpsc::channel();
+    let building = SurfaceRenderer::build_with(&gpu.device, OFFSCREEN_FORMAT, &[wgpu::TextureFormat::Rgba16Float], Box::new(move || {
+        sent.send(()).ok();
+    }));
+    heard.recv_timeout(std::time::Duration::from_secs(60)).expect("the pipelines compile");
+    let here = super::pipeline::compiled_here();
+    let mut renderer = SurfaceRenderer::finish(&gpu.device, &building).expect("built");
+    renderer.add_format(&gpu.device, wgpu::TextureFormat::Rgba16Float);
+    assert_eq!(super::pipeline::compiled_here(), here, "the layer format's pipeline came built");
+}

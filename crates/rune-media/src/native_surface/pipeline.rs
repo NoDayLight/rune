@@ -46,6 +46,10 @@ impl SurfaceRenderer {
         panic!("native surfaces are unsupported on web")
     }
     #[doc(hidden)]
+    pub fn build_with(_: &wgpu::Device, _: wgpu::TextureFormat, _: &[wgpu::TextureFormat], _: Box<dyn FnOnce() + Send>) -> Building {
+        panic!("native surfaces are unsupported on web")
+    }
+    #[doc(hidden)]
     pub fn finish(_: &wgpu::Device, _: &Building) -> Option<Self> {
         None
     }
@@ -111,14 +115,27 @@ pub struct Building {
     format: wgpu::TextureFormat,
     #[cfg(not(target_arch = "wasm32"))]
     layout: wgpu::BindGroupLayout,
-    /// The compiled pipeline, once sent; None when the thread couldn't start.
+    /// The compiled pipeline and those for `extra`, once sent; None when the thread couldn't
+    /// start.
     #[cfg(not(target_arch = "wasm32"))]
-    built: Option<std::sync::mpsc::Receiver<wgpu::RenderPipeline>>,
+    built: Option<std::sync::mpsc::Receiver<Built>>,
     /// The punch pipeline (`SurfaceRenderer::set_punched`), compiled next on the same thread;
     /// the renderer takes the receiver.
     #[cfg(not(target_arch = "wasm32"))]
     punch: std::sync::Mutex<Option<std::sync::mpsc::Receiver<wgpu::RenderPipeline>>>,
 }
+
+/// The pipeline for a renderer's own format, and one for each other format it was built for.
+#[cfg(not(target_arch = "wasm32"))]
+type Built = (wgpu::RenderPipeline, Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>);
+
+/// Video pipelines compiled on this thread, for tests.
+#[cfg(test)]
+thread_local! {
+    static COMPILED_HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+pub(super) fn compiled_here() -> usize { COMPILED_HERE.with(std::cell::Cell::get) }
 
 #[cfg(any(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "web-video"))]
 struct Prepared {
@@ -327,20 +344,34 @@ impl SurfaceRenderer {
     /// on the UI thread froze a window's input and held the first picture back.
     #[doc(hidden)]
     pub fn build(device: &wgpu::Device, format: wgpu::TextureFormat, done: Box<dyn FnOnce() + Send>) -> Building {
+        Self::build_with(device, format, &[], done)
+    }
+
+    /// [`Self::build`], also compiling on that thread, before `done` runs, the pipelines for the
+    /// other target formats in `extra` (a window's layer and offscreen formats), so the renderer
+    /// arrives with them and [`Self::add_format`] has nothing left to compile for those.
+    #[doc(hidden)]
+    pub fn build_with(device: &wgpu::Device, format: wgpu::TextureFormat, extra: &[wgpu::TextureFormat], done: Box<dyn FnOnce() + Send>) -> Building {
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = device;
+            let _ = (device, extra);
             done();
             Building { format }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let layout = Self::bind_layout(device);
+            let mut formats: Vec<wgpu::TextureFormat> = Vec::with_capacity(extra.len());
+            for &f in extra {
+                if f != format && !formats.contains(&f) { formats.push(f); }
+            }
             let (sender, built) = std::sync::mpsc::sync_channel(1);
             let (punch_sender, punch) = std::sync::mpsc::sync_channel(1);
             let (device_for, layout_for) = (device.clone(), layout.clone());
             let spawned = std::thread::Builder::new().name("rune-video-pipeline".into()).spawn(move || {
-                sender.send(Self::pipeline(&device_for, &layout_for, format, Blend::SourceOver)).ok();
+                let main = Self::pipeline(&device_for, &layout_for, format, Blend::SourceOver);
+                let extra = formats.into_iter().map(|f| (f, Self::pipeline(&device_for, &layout_for, f, Blend::SourceOver))).collect();
+                sender.send((main, extra)).ok();
                 done();
                 // A clip's layer (Windows) needs the punch; it compiles once the pictures can show.
                 #[cfg(target_os = "windows")]
@@ -363,11 +394,14 @@ impl SurfaceRenderer {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let pipeline = match &building.built {
+            // A build whose thread couldn't start compiles its own format here, and `add_format`
+            // the rest.
+            let (pipeline, extra) = match &building.built {
                 Some(built) => built.try_recv().ok()?,
-                None => Self::pipeline(device, &building.layout, building.format, Blend::SourceOver),
+                None => (Self::pipeline(device, &building.layout, building.format, Blend::SourceOver), Vec::new()),
             };
             let mut renderer = Self::with_pipeline(device, building.format, building.layout.clone(), pipeline);
+            renderer.extra = extra;
             // The punch arrives on this later.
             renderer.punch_building = crate::lock::lock(&building.punch).take();
             Some(renderer)
@@ -522,6 +556,8 @@ impl SurfaceRenderer {
     }
 
     fn pipeline_with(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, blend: wgpu::BlendState) -> wgpu::RenderPipeline {
+        #[cfg(test)]
+        COMPILED_HERE.with(|n| n.set(n.get() + 1));
         #[cfg(target_os = "windows")]
         if let Some(pipeline) = super::dxbc::pipeline(device, |vertex, fragment| Self::make_pipeline(device, layout, format, blend, vertex, fragment)) {
             return pipeline;

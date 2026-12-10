@@ -687,7 +687,10 @@ impl Renderer {
     /// picture yet anyway. Without this call, `prepare_surfaces` compiles in place.
     pub(crate) fn build_surfaces(&mut self, device: &wgpu::Device, draws: &[crate::native_surface::SurfaceDraw], done: impl FnOnce() + Send + 'static) {
         if draws.is_empty() || self.surfaces.is_some() || self.surfaces_building.is_some() { return; }
-        self.surfaces_building = Some(crate::native_surface::SurfaceRenderer::build(device, self.format, Box::new(done)));
+        // The formats its layers and offscreen targets draw to compile on that thread too, rather
+        // than on this one in the frame the first clip shows.
+        let extra: Vec<wgpu::TextureFormat> = self.extra.iter().map(|(f, _)| *f).collect();
+        self.surfaces_building = Some(crate::native_surface::SurfaceRenderer::build_with(device, self.format, &extra, Box::new(done)));
     }
 
     /// Whether the native-surface pipeline is still compiling (`build_surfaces`), so the frame
