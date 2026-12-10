@@ -22,6 +22,9 @@ pub(in crate::runtime) struct RecordedHandover {
 pub(crate) struct MotionState {
     /// Elements flying from a matched one, with their scene target. They paint last.
     pub(in crate::runtime) flying: Vec<(NodeId, MRect)>,
+    /// The clip each lifted `El::matched` flight was seen in where it left, which it carries
+    /// into its destination's as it lands (`flights::FlightClip`).
+    pub(in crate::runtime) flight_clips: Vec<flights::FlightClip>,
     pub(super) flights: Vec<TextFlight>,
     caught_up: f32,
     slack_dt: f32,
@@ -83,6 +86,7 @@ impl MotionState {
     pub(in crate::runtime) fn new() -> Self {
         Self {
             flying: Vec::new(),
+            flight_clips: Vec::new(),
             flights: Vec::new(),
             caught_up: 0.0,
             slack_dt: 0.0,
@@ -171,6 +175,11 @@ impl MotionState {
     }
 
     #[inline]
+    /// The clip lifted matched flight `id` drew in on its last frame (`flights::FlightClip`).
+    pub(in crate::runtime) fn flight_clip(&self, id: NodeId) -> Option<[f32; 4]> {
+        self.flight_clips.iter().find(|c| c.id == id).map(|c| c.drawn)
+    }
+
     pub(in crate::runtime) fn flights(&self) -> &[TextFlight] {
         &self.flights
     }
@@ -585,6 +594,7 @@ impl MotionState {
     /// `(any_pruned, any_gate_flipped)`.
     pub(in crate::runtime) fn prune_landed_flights(&mut self, scene: &Scene, tracing: bool) -> (bool, bool) {
         if self.flying.is_empty() {
+            self.flight_clips.clear();
             return (false, false);
         }
         let before = self.flying.len();
@@ -593,6 +603,7 @@ impl MotionState {
         self.flying.retain(|(id, _)| scene.store().has(*id, prop::TRAVEL)
             || matches!(scene.phase(*id), Some(PresencePhase::Exiting { .. })));
         if self.flying.len() != before {
+            self.flight_clips.retain(|c| self.flying.iter().any(|f| f.0 == c.id));
             let flipped = self.launches.keep(&self.flying, tracing);
             (true, flipped)
         } else {

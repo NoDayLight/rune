@@ -38,7 +38,8 @@ impl Tx {
     }
 
     /// The `El::matched` flights this change starts draw outside every clip until they land, as
-    /// a [`Tx::launch`] does, rather than inside their destinations' clips: for elements that
+    /// a [`Tx::launch`] does, rather than in a clip closing from their sources' to their
+    /// destinations': for elements that
     /// move between parts of the window that clip them, as tabs moving from a titlebar's strip
     /// into a sidebar that opens as they land, where a clip would hide them for most of the way.
     pub fn unclipped_flights(&mut self) {

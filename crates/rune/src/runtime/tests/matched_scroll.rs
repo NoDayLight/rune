@@ -131,3 +131,97 @@ fn chained_matched_flight_rematches_between_frames_in_scrolled_view_stay_in_boun
     let landed = rt.presented(&format!("fill-{final_row}")).expect("landed fill").0;
     assert!((landed[1] - final_y).abs() < 0.5, "landed cleanly at row {final_row}: {landed:?} vs {final_y}");
 }
+
+const PICTURE: Color = Color { r: 0.9, g: 0.2, b: 0.1, a: 1.0 };
+
+#[derive(Default)]
+struct Grid { open: bool }
+
+/// A picture in a grid that scrolls below a 60-point head and right of a 60-point sidebar, or
+/// open over the whole window, outside the grid.
+fn grid_view(s: &Grid, _: &mut Cx<Grid>) -> El {
+    let picture = || el().key("picture").matched("picture").fill(PICTURE);
+    let slot = if s.open { el().key("slot").size(80.0, 80.0) } else { picture().size(80.0, 80.0) };
+    let cells = col().key("cells").w_full().child(el().w_full().h(100.0)).child(slot).child(el().w_full().h(400.0));
+    let grid = col().key("grid").absolute(60.0, 60.0).size(340.0, 240.0).scroll(ScrollSpec { stick_bottom: false }).child(cells);
+    let root = col().size(400.0, 300.0).child(grid);
+    if s.open { root.child(picture().absolute(0.0, 0.0).size(400.0, 300.0)) } else { root }
+}
+
+fn is_picture(q: &crate::render::Instance) -> bool {
+    q.params[1] == crate::render::KIND_RECT && q.fill[0] > q.fill[1] + 0.3 && q.fill[0] > q.fill[2] + 0.3
+}
+
+/// The picture's quad this frame, and the share of it its clip leaves showing.
+fn picture_quad(rt: &Runtime<Grid>) -> ([f32; 4], [f32; 4], f32) {
+    let q = rt.instances.iter().find(|q| is_picture(q)).expect("the picture draws");
+    let (r, c) = (q.rect, q.clip);
+    let w = ((r[0] + r[2]).min(c[2]) - r[0].max(c[0])).max(0.0);
+    let h = ((r[1] + r[3]).min(c[3]) - r[1].max(c[1])).max(0.0);
+    (r, c, w * h / (r[2] * r[3]).max(1e-3))
+}
+
+fn opened() -> Runtime<Grid> {
+    let mut rt = Runtime::new(Grid::default(), grid_view, (400.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.wheel(200.0, 150.0, -60.0);
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    rt.update(|s, _| s.open = true);
+    for _ in 0..120 { rt.frame(1.0 / 60.0); }
+    assert_eq!(picture_quad(&rt).2, 1.0, "open, the picture shows whole");
+    rt
+}
+
+/// Flying back into the scrolled grid, the picture starts as it was seen, whole over the head
+/// and sidebar, and its clip closes on the grid's as it lands: nothing it showed is cut away
+/// on the first frame, and the last frame is the resting one.
+#[test]
+fn a_flight_into_a_clipped_grid_starts_whole_and_lands_in_the_grids_clip() {
+    let mut rt = opened();
+    rt.update(|s, _| s.open = false);
+    rt.frame(1.0 / 120.0);
+    let (rect, clip, shown) = picture_quad(&rt);
+    assert!(rect[0] < 30.0 && rect[1] < 30.0, "the first frame is still near where it was open: {rect:?}");
+    assert!(shown > 0.97, "the first frame shows it whole, not cut by the grid: {shown} of {rect:?} in {clip:?}");
+    let mut last = clip;
+    for _ in 0..240 {
+        if !rt.frame(1.0 / 120.0) { break; }
+        let (_, clip, _) = picture_quad(&rt);
+        for e in 0..2 { assert!(clip[e] >= last[e] - 0.01, "the clip closes in, never back: {last:?} -> {clip:?}"); }
+        for e in 2..4 { assert!(clip[e] <= last[e] + 0.01, "the clip closes in, never back: {last:?} -> {clip:?}"); }
+        last = clip;
+    }
+    let (rect, clip, _) = picture_quad(&rt);
+    assert_eq!(rect, [60.0, 100.0, 80.0, 80.0], "landed in its cell");
+    let grid = [60.0, 60.0, 400.0, 300.0];
+    assert!((0..4).all(|e| (clip[e] - grid[e]).abs() < 0.5), "inside the grid's clip, as a resting picture there: {clip:?}");
+}
+
+/// A flight inside one clip keeps it the whole way: the grid's clip is the source's and the
+/// destination's, so nothing changes for it.
+#[test]
+fn a_flight_within_one_clipped_viewport_keeps_its_clip() {
+    #[derive(Default)]
+    struct Moved { second: bool }
+    fn moved_view(s: &Moved, _: &mut Cx<Moved>) -> El {
+        let picture = || el().key("picture").matched("picture").size(80.0, 80.0).fill(PICTURE);
+        let (a, b) = if s.second { (el().size(80.0, 80.0), picture()) } else { (picture(), el().size(80.0, 80.0)) };
+        let cells = col().key("cells").w_full().gap(40.0).child(a).child(b).child(el().w_full().h(400.0));
+        let grid = col().key("grid").absolute(60.0, 60.0).size(340.0, 240.0).scroll(ScrollSpec { stick_bottom: false }).child(cells);
+        col().size(400.0, 300.0).child(grid)
+    }
+    let mut rt = Runtime::new(Moved::default(), moved_view, (400.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(1.0 / 120.0);
+    let rest = rt.instances.iter().find(|q| is_picture(q)).expect("draws").clip;
+    rt.update(|s, _| s.second = true);
+    let mut frames = 0;
+    for _ in 0..240 {
+        let going = rt.frame(1.0 / 120.0);
+        let q = rt.instances.iter().find(|q| is_picture(q)).expect("draws");
+        assert_eq!(q.clip, rest, "frame {frames}: the grid's clip throughout");
+        frames += 1;
+        if !going { break; }
+    }
+    assert!(frames > 5, "it flew");
+}
