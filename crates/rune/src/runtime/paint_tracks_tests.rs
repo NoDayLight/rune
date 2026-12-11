@@ -372,6 +372,7 @@ fn a_reused_memos_faded_out_shadow_still_leaves() {
         if k % 4 == 0 { rt.update(|s, _| s.tick += 1); }
     }
     for _ in 0..60 { rt.frame(1.0 / 120.0); }
-    let card = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("card")).unwrap();
+    // The memo's key replaces its root's.
+    let card = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("card-memo")).expect("the card");
     assert!(card.vis.shadows.is_empty(), "the reused card has no shadow left: {:?}", card.vis.shadows);
 }
