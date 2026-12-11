@@ -195,11 +195,16 @@ const GREEN: crate::Color = crate::Color { r: 0.1, g: 0.8, b: 0.1, a: 1.0 };
 const BLUE: crate::Color = crate::Color { r: 0.1, g: 0.1, b: 0.9, a: 1.0 };
 const YELLOW: crate::Color = crate::Color { r: 0.9, g: 0.9, b: 0.1, a: 1.0 };
 
-fn is_white(f: &[f32; 4]) -> bool { f[0] > 0.5 && f[1] > 0.5 && f[2] > 0.5 }
-fn is_red(f: &[f32; 4]) -> bool { f[0] > f[1] + 0.3 && f[0] > f[2] + 0.3 }
-fn is_green(f: &[f32; 4]) -> bool { f[1] > f[0] + 0.3 && f[1] > f[2] + 0.3 }
-fn is_blue(f: &[f32; 4]) -> bool { f[2] > f[0] + 0.3 && f[2] > f[1] + 0.3 }
-fn is_yellow(f: &[f32; 4]) -> bool { f[0] > f[2] + 0.3 && f[1] > f[2] + 0.3 }
+/// A quad's colour without its alpha: fills are premultiplied, and a fading one's alpha falls.
+fn straight(f: &[f32; 4]) -> [f32; 3] {
+    let a = f[3].max(1e-4);
+    [f[0] / a, f[1] / a, f[2] / a]
+}
+fn is_white(f: &[f32; 4]) -> bool { let [r, g, b] = straight(f); r > 0.5 && g > 0.5 && b > 0.5 }
+fn is_red(f: &[f32; 4]) -> bool { let [r, g, b] = straight(f); r > g + 0.3 && r > b + 0.3 }
+fn is_green(f: &[f32; 4]) -> bool { let [r, g, b] = straight(f); g > r + 0.3 && g > b + 0.3 }
+fn is_blue(f: &[f32; 4]) -> bool { let [r, g, b] = straight(f); b > r + 0.3 && b > g + 0.3 }
+fn is_yellow(f: &[f32; 4]) -> bool { let [r, g, b] = straight(f); r > b + 0.3 && g > b + 0.3 }
 
 /// Where the first rect quad whose fill `hue` picks comes in the frame's instances.
 fn quad_of<S: 'static>(rt: &Runtime<S>, hue: fn(&[f32; 4]) -> bool) -> Option<usize> {
@@ -322,7 +327,7 @@ fn a_sticky_header_and_an_anchored_overlay_stay_over_a_leaving_row() {
         rt.frame(1.0 / 120.0);
         rt.frame(1.0 / 120.0);
         assert_eq!(rt.core().scene.exiting().len(), 1, "row {row} is playing its exit");
-        let leaving = rt.instances.iter().enumerate().filter(|(_, q)| q.params[1] == crate::render::KIND_RECT && q.fill[0] > q.fill[1] + 0.3).map(|(k, _)| k).collect::<Vec<_>>();
+        let leaving = rt.instances.iter().enumerate().filter(|(_, q)| q.params[1] == crate::render::KIND_RECT && is_red(&q.fill)).map(|(k, _)| k).collect::<Vec<_>>();
         assert!(!leaving.is_empty(), "row {row} draws as it leaves");
         let (header, pop) = (quad_of(&rt, is_green).expect("header"), quad_of(&rt, is_yellow).expect("overlay"));
         assert!(leaving.iter().all(|&k| k < header && k < pop), "row {row} paints under the header {header} and the overlay {pop}: {leaving:?}");
