@@ -295,28 +295,36 @@ fn a_leaving_node_takes_its_slots_slot_when_that_one_is_pruned() {
 }
 
 /// A sticky header and an anchored overlay over a leaving row still paint above it: the row
-/// moves only among the rows of its rank.
+/// moves only among the rows of its rank. Scrolled to its end, the list's header sticks over row 1
+/// and the overlay hangs over row 3, its last.
 #[test]
 fn a_sticky_header_and_an_anchored_overlay_stay_over_a_leaving_row() {
-    fn list(gone: &Option<usize>, _: &mut Cx<Option<usize>>) -> El {
-        let rows = (0..4).filter(|k| Some(*k) != *gone).map(|k| {
-            el().key(format!("row-{k}")).w_full().h(30.0).fill(if k >= 2 { RED } else { crate::Color::WHITE }).transition(crate::Transition::opacity())
+    /// The row that leaves, drawn red, and whether it has gone.
+    fn list(s: &(usize, bool), _: &mut Cx<(usize, bool)>) -> El {
+        let rows = (0..4).filter(|&k| !(s.1 && k == s.0)).map(|k| {
+            el().key(format!("row-{k}")).w_full().h(30.0).fill(if k == s.0 { RED } else { crate::Color::WHITE }).transition(crate::Transition::opacity())
         });
         let scroll = col().key("list").size(100.0, 80.0).scroll(crate::ScrollSpec { stick_bottom: false })
             .child(el().key("header").w_full().h(20.0).fill(GREEN).sticky_top(0.0))
             .children(rows);
         col().size(100.0, 100.0).child(scroll)
-            .child(el().key("pop").size(40.0, 20.0).fill(YELLOW).anchored("row-1", Side::Bottom, Align::Start, 0.0))
+            .child(el().key("pop").size(40.0, 20.0).fill(YELLOW).anchored("row-2", Side::Bottom, Align::Start, 0.0))
     }
-    for gone in [2, 3] {
-        let mut rt = Runtime::new(None, list, (100.0, 100.0), Env::new(true, 1.0));
+    for row in [1, 3] {
+        let mut rt = Runtime::new((row, false), list, (100.0, 100.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        rt.update(move |s, _| *s = Some(gone));
+        rt.update(|_, tx| {
+            tx.instant();
+            tx.scroll_to("list", 0.0, 60.0);
+        });
+        rt.frame(1.0 / 120.0);
+        rt.update(|s, _| s.1 = true);
         rt.frame(1.0 / 120.0);
         rt.frame(1.0 / 120.0);
-        assert_eq!(rt.core().scene.exiting().len(), 1, "row {gone} is playing its exit");
+        assert_eq!(rt.core().scene.exiting().len(), 1, "row {row} is playing its exit");
         let leaving = rt.instances.iter().enumerate().filter(|(_, q)| q.params[1] == crate::render::KIND_RECT && q.fill[0] > q.fill[1] + 0.3).map(|(k, _)| k).collect::<Vec<_>>();
+        assert!(!leaving.is_empty(), "row {row} draws as it leaves");
         let (header, pop) = (quad_of(&rt, is_green).expect("header"), quad_of(&rt, is_yellow).expect("overlay"));
-        assert!(leaving.iter().all(|&k| k < header && k < pop), "row {gone} paints under the header {header} and the overlay {pop}: {leaving:?}");
+        assert!(leaving.iter().all(|&k| k < header && k < pop), "row {row} paints under the header {header} and the overlay {pop}: {leaving:?}");
     }
 }
